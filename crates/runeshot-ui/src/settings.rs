@@ -1,0 +1,1076 @@
+//! English application settings and native-folder intents.
+
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+mod color_palette;
+pub(super) use color_palette::PaletteEditor;
+
+use runeshot_app::{
+    CaptureMediaPreference, CaptureTargetPreference, DrawingToolBehavior, ImageCompression,
+    ImageFormat, RecordingCodec, RecordingEncoder, RecordingFrameRate, RecordingPreferences,
+    RecordingQuality,
+};
+use runeshot_domain::DocumentId;
+
+use super::style_inspector::{SliderEdit, SliderSpec, value_slider};
+use super::{
+    Color, Cursor, EditorWorkspaceMode, El, Icon, Key, KeyEvent, Palette, PreferenceChange,
+    ScrollSpec, State, TextStyle, ThemePreference, Tx, col, el, icon, row, scaled_text, text,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingsOutput {
+    Screenshot,
+    Recording,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MicrophoneOption {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SettingsIntent {
+    ListMicrophones {
+        document_id: Option<DocumentId>,
+    },
+    OpenCaptureBorderSettings {
+        document_id: Option<DocumentId>,
+    },
+    ChooseFolder {
+        output: SettingsOutput,
+        document_id: Option<DocumentId>,
+    },
+    OpenFolder {
+        output: SettingsOutput,
+        document_id: Option<DocumentId>,
+    },
+    FolderChosen {
+        output: SettingsOutput,
+        document_id: Option<DocumentId>,
+        result: Result<Option<PathBuf>, String>,
+    },
+    FolderOpened {
+        document_id: Option<DocumentId>,
+        result: Result<(), String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SettingsPage {
+    Screenshots,
+    Recording,
+    Defaults,
+    Appearance,
+    Colors,
+    Info,
+}
+
+#[derive(Clone, Copy)]
+struct SettingsLayout<'a> {
+    palette: &'a Palette,
+    stacked: bool,
+}
+
+impl SettingsLayout<'_> {
+    fn section(self, title: &str, glyph: Icon, rows: impl IntoIterator<Item = El>) -> El {
+        col()
+            .w_full()
+            .gap(8.0)
+            .role("group")
+            .label(title)
+            .child(
+                row()
+                    .gap(9.0)
+                    .center_y()
+                    .child(icon(glyph, self.palette.accent))
+                    .child(
+                        text(title)
+                            .min_w(0.0)
+                            .font(self.palette.heading())
+                            .color(self.palette.text)
+                            .wrap(),
+                    ),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .gap(1.0)
+                    .padding(1.0)
+                    .radius(12.0)
+                    .fill(self.palette.border)
+                    .clip_rounded(12.0)
+                    .children(rows),
+            )
+    }
+
+    fn setting(self, title: &'static str, description: Option<&str>, controls: El) -> El {
+        let mut label = col()
+            .min_w(0.0)
+            .gap(3.0)
+            .child(text(title).font(self.palette.title()).wrap());
+        if let Some(description) = description {
+            label = label.child(
+                text(description)
+                    .font(self.palette.label())
+                    .color(self.palette.muted)
+                    .wrap(),
+            );
+        }
+        let content = if self.stacked {
+            col().child(label.w_full()).child(controls)
+        } else {
+            row().center_y().child(label.grow(1.0)).child(controls)
+        };
+        content
+            .w_full()
+            .gap(12.0)
+            .padding(12.0)
+            .fill(self.palette.bar)
+    }
+
+    fn control(self, key: &'static str, label: &'static str) -> El {
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .min_h(32.0)
+            .padding(7.0)
+            .px(10.0)
+            .center()
+            .radius(6.0)
+            .border(1.0, self.palette.border)
+            .fill(self.palette.surface)
+            .hover(self.palette.surface_hover)
+            .press(self.palette.accent_soft)
+            .focus_ring(2.0, 1.0, self.palette.accent)
+    }
+
+    fn labeled_control(self, key: &'static str, label: &'static str) -> El {
+        self.control(key, label).child(
+            text(label)
+                .font(self.palette.label())
+                .color(self.palette.control_text)
+                .a11y_hidden(),
+        )
+    }
+
+    fn toggle(
+        self,
+        key: &'static str,
+        label: &'static str,
+        enabled: bool,
+        change: fn(bool) -> PreferenceChange,
+    ) -> El {
+        let track = if enabled {
+            self.palette.accent
+        } else {
+            self.palette.surface_hover
+        };
+        let thumb = if enabled {
+            self.palette.text_on_accent()
+        } else {
+            self.palette.muted
+        };
+        let knob = el().size(12.0, 12.0).radius(6.0).fill(thumb);
+        let spacer = el().grow(1.0);
+        let track = row()
+            .size(34.0, 20.0)
+            .px(4.0)
+            .center_y()
+            .radius(10.0)
+            .fill(track)
+            .border(1.0, self.palette.border_strong);
+        let track = if enabled {
+            track.child(spacer).child(knob)
+        } else {
+            track.child(knob).child(spacer)
+        };
+        self.control(key, label)
+            .role("checkbox")
+            .checked(enabled)
+            .min_w(102.0)
+            .gap(8.0)
+            .child(track.a11y_hidden())
+            .child(
+                text(if enabled { "On" } else { "Off" })
+                    .font(self.palette.label())
+                    .a11y_hidden(),
+            )
+            .on_press(move |state: &mut State| state.change_app_setting(change(!enabled)))
+    }
+
+    fn choices<T: Copy + PartialEq + 'static>(
+        self,
+        label: &'static str,
+        current: T,
+        choices: &[(&'static str, &'static str, T)],
+        change: fn(T) -> PreferenceChange,
+    ) -> El {
+        row()
+            .role("radiogroup")
+            .label(label)
+            .gap(4.0)
+            .flex_wrap()
+            .children(choices.iter().map(|&(key, visible, value)| {
+                let item = self
+                    .labeled_control(key, visible)
+                    .role("radio")
+                    .checked(value == current)
+                    .focus_selected(value == current);
+                let item = if value == current {
+                    item.fill(self.palette.accent_soft)
+                        .border(1.0, self.palette.accent)
+                } else {
+                    item
+                };
+                item.on_press(move |state: &mut State| state.change_app_setting(change(value)))
+            }))
+    }
+
+    fn folder(self, folder: Option<&Path>, output: SettingsOutput) -> El {
+        let (label, key, open_key, reset_key, default_path, reset) = match output {
+            SettingsOutput::Screenshot => (
+                "Screenshot folder",
+                "settings-screenshot-folder",
+                "settings-screenshot-folder-open",
+                "settings-screenshot-folder-reset",
+                "Pictures\\ReClip (default)",
+                PreferenceChange::SetScreenshotFolder(None),
+            ),
+            SettingsOutput::Recording => (
+                "Recording folder",
+                "settings-recording-folder",
+                "settings-recording-folder-open",
+                "settings-recording-folder-reset",
+                "Videos\\ReClip (default)",
+                PreferenceChange::SetRecordingFolder(None),
+            ),
+        };
+        let path = folder.map_or_else(
+            || default_path.to_owned(),
+            |path| path.display().to_string(),
+        );
+        let mut buttons = row()
+            .gap(4.0)
+            .flex_wrap()
+            .child(
+                self.labeled_control(key, "Choose folder")
+                    .label(format!("Choose {label}"))
+                    .on_press(move |state: &mut State| state.request_settings_folder(output)),
+            )
+            .child(
+                self.labeled_control(open_key, "Open folder")
+                    .label(format!("Open {label}"))
+                    .on_press(move |state: &mut State| state.open_settings_folder(output)),
+            );
+        if folder.is_some() {
+            buttons = buttons.child(self.labeled_control(reset_key, "Use default").on_press_tx(
+                move |state: &mut State, tx| {
+                    state.change_app_setting(reset.clone());
+                    tx.focus(key, true);
+                },
+            ));
+        }
+        self.setting(label, Some(&path), buttons)
+    }
+
+    fn microphone_device(self, state: &State) -> El {
+        let selected = state
+            .settings_preferences
+            .recording
+            .microphone_device
+            .as_deref();
+        let devices = match state.settings_microphones.as_ref() {
+            Some(Ok(devices)) => devices.as_slice(),
+            _ => &[],
+        };
+        let current = match selected {
+            None => "System default",
+            Some(id) => devices
+                .iter()
+                .find(|option| option.id == id)
+                .map_or("Selected microphone unavailable", |option| {
+                    option.name.as_str()
+                }),
+        };
+        let row = self.setting(
+            "Microphone device",
+            Some(current),
+            self.labeled_control(
+                "settings-microphone-devices",
+                if state.settings_microphone_picker_open {
+                    "Done"
+                } else {
+                    "Change"
+                },
+            )
+            .label("Choose microphone device")
+            .on_press(|state: &mut State| {
+                state.settings_microphone_picker_open = !state.settings_microphone_picker_open;
+            }),
+        );
+        if !state.settings_microphone_picker_open {
+            return row;
+        }
+        let mut options = col()
+            .gap(4.0)
+            .role("radiogroup")
+            .label("Microphone devices")
+            .child(self.microphone_choice(None, "System default", selected.is_none()));
+        for option in devices {
+            options = options.child(self.microphone_choice(
+                Some(&option.id),
+                &option.name,
+                selected == Some(&option.id),
+            ));
+        }
+        let status = match state.settings_microphones.as_ref() {
+            None => Some("Looking for microphones…"),
+            Some(Ok(devices)) if devices.is_empty() => Some("No microphones found."),
+            Some(Err(error)) => Some(error.as_str()),
+            Some(Ok(_)) => None,
+        };
+        let mut body = col()
+            .gap(8.0)
+            .padding(12.0)
+            .fill(self.palette.bar)
+            .child(options);
+        if let Some(status) = status {
+            body = body.child(
+                text(status)
+                    .font(self.palette.label())
+                    .color(self.palette.muted)
+                    .wrap(),
+            );
+        }
+        col().gap(1.0).child(row).child(
+            body.child(
+                self.labeled_control("settings-microphone-refresh", "Refresh devices")
+                    .on_press(State::request_settings_microphones),
+            ),
+        )
+    }
+
+    fn microphone_choice(self, id: Option<&str>, name: &str, checked: bool) -> El {
+        let key = id.map_or_else(
+            || "settings-microphone-default".to_owned(),
+            |id| format!("settings-microphone-device-{id}"),
+        );
+        let id = id.map(str::to_owned);
+        let control = self
+            .control("settings-microphone-option", "Microphone")
+            .key(key)
+            .label(name)
+            .role("radio")
+            .checked(checked)
+            .focus_selected(checked)
+            .child(
+                text(name)
+                    .font(self.palette.label())
+                    .color(self.palette.control_text)
+                    .wrap()
+                    .a11y_hidden(),
+            );
+        let control = if checked {
+            control
+                .fill(self.palette.accent_soft)
+                .border(1.0, self.palette.accent)
+        } else {
+            control
+        };
+        control.on_press(move |state: &mut State| {
+            state.change_app_setting(PreferenceChange::SetRecordingMicrophoneDevice(id.clone()));
+        })
+    }
+}
+
+pub(super) fn action_button(palette: &Palette, key: &'static str, label: &'static str) -> El {
+    SettingsLayout {
+        palette,
+        stacked: false,
+    }
+    .labeled_control(key, label)
+}
+
+pub(super) fn entry_button(palette: &Palette) -> El {
+    SettingsLayout {
+        palette,
+        stacked: false,
+    }
+    .control("app-settings", "Settings")
+    .min_h(28.0)
+    .padding(3.0)
+    .px(8.0)
+    .gap(6.0)
+    .child(icon(Icon::Preferences, palette.accent).size(16.0, 16.0))
+    .child(text("Settings").font(palette.label()).a11y_hidden())
+    .on_press(State::show_app_settings)
+}
+
+pub(super) fn screen(state: &State, palette: &Palette, client_width: f32) -> El {
+    let compact = client_width < 600.0;
+    let base_width = if compact { 122.0 } else { 174.0 };
+    let sidebar_width = (base_width + 72.0 * (palette.text_scale - 1.0))
+        .min(client_width * if compact { 0.44 } else { 0.36 });
+    let layout = SettingsLayout {
+        palette,
+        stacked: client_width - sidebar_width < 600.0 || palette.text_scale >= 1.5,
+    };
+    let body = match state.settings_page {
+        SettingsPage::Screenshots => screenshots(layout, state),
+        SettingsPage::Recording => recording(layout, state),
+        SettingsPage::Defaults => defaults(layout, state),
+        SettingsPage::Appearance => appearance(layout, state),
+        SettingsPage::Colors => color_palette::screen(layout, state),
+        SettingsPage::Info => info(palette, compact),
+    };
+    let content = col()
+        .w_full()
+        .px(if compact { 10.0 } else { 24.0 })
+        .py(if compact { 12.0 } else { 20.0 });
+    let content = if state.settings_page == SettingsPage::Info {
+        content.h_full().center().child(body)
+    } else {
+        content.center_y().child(body.w_full().max_w(860.0))
+    };
+    let mut header = row()
+        .key("settings-header")
+        .w_full()
+        .min_h(59.0)
+        .px(16.0)
+        .py(10.0)
+        .gap(12.0)
+        .center_y()
+        .window_drag()
+        .fill(palette.bar)
+        .border_sides([0.0, 0.0, 1.0, 0.0], palette.border)
+        .child(
+            layout
+                .control("settings-back", "Back")
+                .size(34.0, 34.0)
+                .padding(0.0)
+                .fill(Color::TRANSPARENT)
+                .help("Back")
+                .child(icon(Icon::ChevronLeft, palette.text))
+                .autofocus()
+                .on_press_tx(State::close_app_settings),
+        )
+        .child(
+            text("Settings")
+                .role("heading")
+                .font(scaled_text(TextStyle::new(23.0, 650.0), palette.text_scale)),
+        );
+    if let Some(status) = state.settings_status.as_deref() {
+        header = header.child(
+            text(status)
+                .role("status")
+                .grow(1.0)
+                .wrap()
+                .font(palette.label())
+                .color(palette.muted),
+        );
+    }
+    col()
+        .key("app")
+        .instant_changes()
+        .role("application")
+        .label("ReClip settings")
+        .w_full()
+        .h_full()
+        .fill(palette.bg)
+        .child(header)
+        .child(
+            row()
+                .grow(1.0)
+                .min_h(0.0)
+                .w_full()
+                .child(sidebar(layout, state.settings_page, sidebar_width, compact))
+                .child(
+                    col()
+                        .key("settings-scroll")
+                        .role("main")
+                        .label("Application settings")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .min_h(0.0)
+                        .scroll(ScrollSpec {
+                            stick_bottom: false,
+                        })
+                        .child(content),
+                ),
+        )
+}
+
+fn sidebar(layout: SettingsLayout<'_>, current: SettingsPage, width: f32, compact: bool) -> El {
+    use SettingsPage::{Appearance, Colors, Defaults, Info, Recording, Screenshots};
+
+    let palette = layout.palette;
+    let glyph_size = if compact { 15.0 } else { 18.0 };
+    let pages = [
+        (Screenshots, "settings-images", "Images", Icon::Photo),
+        (Recording, "settings-video", "Video", Icon::Video),
+        (Defaults, "settings-capture", "Capture", Icon::Region),
+        (
+            Appearance,
+            "settings-appearance",
+            "Appearance",
+            Icon::Preferences,
+        ),
+        (Colors, "settings-colors", "Colors", Icon::PaletteManage),
+        (Info, "settings-info", "Info", Icon::Info),
+    ];
+    col()
+        .key("settings-sidebar")
+        .w(width)
+        .min_h(0.0)
+        .fill(palette.bar)
+        .border_sides([0.0, 1.0, 0.0, 0.0], palette.border)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            col()
+                .role("tablist")
+                .focus_group()
+                .label("Settings categories")
+                .w_full()
+                .px(if compact { 5.0 } else { 10.0 })
+                .py(if compact { 8.0 } else { 12.0 })
+                .gap(4.0)
+                .children(pages.map(|(page, key, name, glyph)| {
+                    let selected = current == page;
+                    let (fill, border, ink) = if selected {
+                        (palette.accent_soft, palette.accent, palette.accent)
+                    } else {
+                        (Color::TRANSPARENT, Color::TRANSPARENT, palette.muted)
+                    };
+                    layout
+                        .control(key, name)
+                        .role("tab")
+                        .checked(selected)
+                        .focus_selected(selected)
+                        .w_full()
+                        .min_h(if compact { 32.0 } else { 38.0 })
+                        .padding(5.0)
+                        .px(if compact { 6.0 } else { 10.0 })
+                        .gap(if compact { 6.0 } else { 10.0 })
+                        .justify_start()
+                        .fill(fill)
+                        .border(1.0, border)
+                        .child(icon(glyph, ink).size(glyph_size, glyph_size))
+                        .child(
+                            text(name)
+                                .min_w(0.0)
+                                .wrap()
+                                .font(scaled_text(
+                                    TextStyle::new(
+                                        if compact { 12.0 } else { 13.0 },
+                                        if selected { 650.0 } else { 500.0 },
+                                    ),
+                                    palette.text_scale,
+                                ))
+                                .color(palette.control_text)
+                                .a11y_hidden(),
+                        )
+                        .on_press_tx(move |state: &mut State, tx| {
+                            if state.settings_page != page {
+                                state.settings_palette_editor = None;
+                                state.settings_smoothing_preview = None;
+                                state.settings_page = page;
+                                tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
+                            }
+                        })
+                })),
+        )
+}
+
+fn info(palette: &Palette, compact: bool) -> El {
+    const AUTHOR_URL: &str = "https://github.com/markosole/ReClip";
+    const LOGO_SIZE: u32 = 256;
+    static LOGO: LazyLock<rune::Pixels> = LazyLock::new(|| {
+        let rgba = rune::image::svg_rgba_cover(include_bytes!("../assets/reclip.svg"), LOGO_SIZE)
+            .expect("embedded ReClip logo must be a valid SVG");
+        let pixels = rune::Pixels::new();
+        pixels.set(LOGO_SIZE, LOGO_SIZE, rgba);
+        pixels
+    });
+
+    let logo_size = if compact { 52.0 } else { 76.0 };
+    col()
+        .key("settings-info-content")
+        .center_y()
+        .gap(if compact { 6.0 } else { 10.0 })
+        .child(
+            el().key("settings-info-logo")
+                .size(logo_size, logo_size)
+                .min_h(logo_size)
+                .pixels(&LOGO)
+                .a11y_hidden(),
+        )
+        .child(
+            text("ReClip")
+                .key("settings-info-name")
+                .role("heading")
+                .font(scaled_text(TextStyle::new(30.0, 700.0), palette.text_scale))
+                .color(palette.text),
+        )
+        .child(
+            text(concat!("Version ", env!("CARGO_PKG_VERSION")))
+                .key("settings-info-version")
+                .font(palette.label())
+                .color(palette.muted),
+        )
+        .child(
+            row()
+                .key("settings-info-author")
+                .href(AUTHOR_URL)
+                .label("Reflect DEV")
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .min_h(32.0)
+                .padding(4.0)
+                .px(8.0)
+                .radius(6.0)
+                .center()
+                .hover(palette.surface_hover)
+                .focus_ring(2.0, 1.0, palette.accent)
+                .child(
+                    text("Reflect DEV")
+                        .font(palette.label())
+                        .color(palette.accent)
+                        .a11y_hidden(),
+                ),
+        )
+}
+
+pub(super) fn key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if event.key == Key::Escape {
+        if state.settings_palette_editor.is_some() {
+            state.cancel_palette_edit(tx);
+            return true;
+        }
+        state.close_app_settings(tx);
+        true
+    } else {
+        false
+    }
+}
+
+fn screenshots(ui: SettingsLayout, state: &State) -> El {
+    let preferences = &state.settings_preferences.screenshot;
+    let jpeg = preferences.format == ImageFormat::Jpeg;
+    ui.section(
+        "Screenshots",
+        Icon::Capture,
+        [
+            ui.setting(
+                "Autosave screenshots and edits",
+                Some("Create one file per capture and update it when you edit."),
+                ui.toggle(
+                    "settings-screenshot-autosave",
+                    "Autosave screenshots and edits",
+                    preferences.auto_save,
+                    PreferenceChange::SetScreenshotAutoSave,
+                ),
+            ),
+            ui.folder(preferences.folder.as_deref(), SettingsOutput::Screenshot),
+            ui.setting(
+                "Image format",
+                Some("Applies to autosave and Save in the editor."),
+                ui.choices(
+                    "Image format",
+                    preferences.format,
+                    &[
+                        ("settings-format-png", "PNG", ImageFormat::Png),
+                        ("settings-format-jpeg", "JPEG", ImageFormat::Jpeg),
+                    ],
+                    PreferenceChange::SetImageFormat,
+                ),
+            ),
+            ui.setting(
+                if jpeg {
+                    "JPEG quality"
+                } else {
+                    "PNG compression"
+                },
+                Some(if jpeg {
+                    "Transparent areas are saved on white."
+                } else {
+                    "All PNG levels keep the original pixels."
+                }),
+                ui.choices(
+                    "Image compression",
+                    preferences.compression,
+                    &[
+                        (
+                            "settings-image-fast",
+                            if jpeg { "95%" } else { "Fast" },
+                            ImageCompression::Fast,
+                        ),
+                        (
+                            "settings-image-balanced",
+                            if jpeg { "85%" } else { "Balanced" },
+                            ImageCompression::Balanced,
+                        ),
+                        (
+                            "settings-image-compact",
+                            if jpeg { "65%" } else { "Compact" },
+                            ImageCompression::Compact,
+                        ),
+                    ],
+                    PreferenceChange::SetImageCompression,
+                ),
+            ),
+        ],
+    )
+}
+
+fn recording(ui: SettingsLayout, state: &State) -> El {
+    let preferences = &state.settings_preferences.recording;
+    let general = [
+        ui.setting(
+            "Autosave original recordings",
+            Some("Save the original MP4 to the recording folder when you stop."),
+            ui.toggle(
+                "settings-recording-autosave",
+                "Autosave original recordings",
+                preferences.auto_save,
+                PreferenceChange::SetRecordingAutoSave,
+            ),
+        ),
+        ui.folder(preferences.folder.as_deref(), SettingsOutput::Recording),
+        ui.setting(
+            "Microphone by default",
+            None,
+            ui.toggle(
+                "settings-microphone",
+                "Microphone by default",
+                preferences.microphone,
+                PreferenceChange::SetRecordingMicrophone,
+            ),
+        ),
+        ui.microphone_device(state),
+        ui.setting(
+            "System sound by default",
+            None,
+            ui.toggle(
+                "settings-system-sound",
+                "System sound by default",
+                preferences.system_sound,
+                PreferenceChange::SetRecordingSystemSound,
+            ),
+        ),
+        ui.setting(
+            "Windows capture border",
+            Some("Windows manages border permission for the installed app."),
+            ui.labeled_control("settings-windows-capture-border", "Windows settings")
+                .on_press(|state: &mut State| {
+                    state.send_intent(super::UiIntent::Settings(
+                        SettingsIntent::OpenCaptureBorderSettings {
+                            document_id: state.document_id,
+                        },
+                    ));
+                }),
+        ),
+    ];
+    ui.section(
+        "Screen recordings",
+        Icon::Video,
+        general.into_iter().chain(encoding(ui, preferences)),
+    )
+}
+
+fn encoding(ui: SettingsLayout, preferences: &RecordingPreferences) -> [El; 4] {
+    [
+        ui.setting(
+            "Recording quality",
+            Some("Higher quality uses more disk space."),
+            ui.choices(
+                "Recording quality",
+                preferences.quality,
+                &[
+                    (
+                        "settings-video-compact",
+                        "Compact",
+                        RecordingQuality::Compact,
+                    ),
+                    (
+                        "settings-video-balanced",
+                        "Balanced",
+                        RecordingQuality::Balanced,
+                    ),
+                    ("settings-video-high", "High", RecordingQuality::High),
+                ],
+                PreferenceChange::SetRecordingQuality,
+            ),
+        ),
+        ui.setting(
+            "Video codec",
+            Some("HEVC availability depends on Windows and the encoder."),
+            ui.choices(
+                "Video codec",
+                preferences.codec,
+                &[
+                    ("settings-codec-h264", "H.264", RecordingCodec::H264),
+                    ("settings-codec-hevc", "HEVC", RecordingCodec::Hevc),
+                ],
+                PreferenceChange::SetRecordingCodec,
+            ),
+        ),
+        ui.setting(
+            "Encoder",
+            Some("Hardware uses the GPU. Software uses the CPU to encode video."),
+            ui.choices(
+                "Encoder",
+                preferences.encoder,
+                &[
+                    (
+                        "settings-encoder-hardware",
+                        "Hardware (GPU)",
+                        RecordingEncoder::Hardware,
+                    ),
+                    (
+                        "settings-encoder-software",
+                        "Software (CPU)",
+                        RecordingEncoder::Software,
+                    ),
+                ],
+                PreferenceChange::SetRecordingEncoder,
+            ),
+        ),
+        ui.setting(
+            "Frame rate",
+            None,
+            ui.choices(
+                "Frame rate",
+                preferences.fps,
+                &[
+                    ("settings-fps-30", "30 fps", RecordingFrameRate::Fps30),
+                    ("settings-fps-60", "60 fps", RecordingFrameRate::Fps60),
+                ],
+                PreferenceChange::SetRecordingFrameRate,
+            ),
+        ),
+    ]
+}
+
+fn defaults(ui: SettingsLayout, state: &State) -> El {
+    let preferences = &state.settings_preferences.capture;
+    let target = match preferences.default_target {
+        CaptureTargetPreference::FullDesktop => CaptureTargetPreference::Display,
+        current => current,
+    };
+    ui.section(
+        "Capture",
+        Icon::Region,
+        [
+            ui.setting(
+                "Default capture type",
+                None,
+                ui.choices(
+                    "Default capture type",
+                    preferences.default_media,
+                    &[
+                        (
+                            "settings-default-image",
+                            "Screenshot",
+                            CaptureMediaPreference::Image,
+                        ),
+                        (
+                            "settings-default-video",
+                            "Recording",
+                            CaptureMediaPreference::Video,
+                        ),
+                    ],
+                    PreferenceChange::SetDefaultMedia,
+                ),
+            ),
+            ui.setting(
+                "Default capture area",
+                None,
+                ui.choices(
+                    "Default capture area",
+                    target,
+                    &[
+                        (
+                            "settings-default-region",
+                            "Region",
+                            CaptureTargetPreference::Region,
+                        ),
+                        (
+                            "settings-default-window",
+                            "Window",
+                            CaptureTargetPreference::Window,
+                        ),
+                        (
+                            "settings-default-display",
+                            "Display",
+                            CaptureTargetPreference::Display,
+                        ),
+                    ],
+                    PreferenceChange::SetDefaultTarget,
+                ),
+            ),
+            ui.setting(
+                "New capture shortcut",
+                None,
+                text("Ctrl+Alt+S")
+                    .font(ui.palette.title())
+                    .color(ui.palette.muted),
+            ),
+        ],
+    )
+}
+
+fn appearance(ui: SettingsLayout, state: &State) -> El {
+    let preferences = &state.settings_preferences;
+    ui.section(
+        "Appearance and editor",
+        Icon::Preferences,
+        [
+            ui.setting(
+                "App theme",
+                None,
+                ui.choices(
+                    "App theme",
+                    preferences.appearance.theme,
+                    &[
+                        ("settings-theme-system", "System", ThemePreference::System),
+                        ("settings-theme-light", "Light", ThemePreference::Light),
+                        ("settings-theme-dark", "Dark", ThemePreference::Dark),
+                    ],
+                    PreferenceChange::SetTheme,
+                ),
+            ),
+            ui.setting(
+                "Editor workspace",
+                None,
+                ui.choices(
+                    "Editor workspace",
+                    preferences.editor.workspace_mode,
+                    &[
+                        (
+                            "settings-workspace-standard",
+                            "Standard",
+                            EditorWorkspaceMode::Standard,
+                        ),
+                        (
+                            "settings-workspace-expert",
+                            "Expert",
+                            EditorWorkspaceMode::Expert,
+                        ),
+                    ],
+                    PreferenceChange::SetWorkspaceMode,
+                ),
+            ),
+            ui.setting(
+                "Drawing tool behavior",
+                Some(match preferences.editor.drawing_tool_behavior {
+                    DrawingToolBehavior::Smart => {
+                        "Select the new annotation. Draw again by starting on empty canvas."
+                    }
+                    DrawingToolBehavior::KeepDrawing => {
+                        "Keep the tool active so you can draw again, including over annotations."
+                    }
+                    DrawingToolBehavior::SwitchToSelect => {
+                        "Switch to Select after each new annotation."
+                    }
+                }),
+                ui.choices(
+                    "Drawing tool behavior",
+                    preferences.editor.drawing_tool_behavior,
+                    &[
+                        (
+                            "settings-drawing-smart",
+                            "Smart",
+                            DrawingToolBehavior::Smart,
+                        ),
+                        (
+                            "settings-drawing-keep",
+                            "Keep drawing",
+                            DrawingToolBehavior::KeepDrawing,
+                        ),
+                        (
+                            "settings-drawing-select",
+                            "Switch to Select",
+                            DrawingToolBehavior::SwitchToSelect,
+                        ),
+                    ],
+                    PreferenceChange::SetDrawingToolBehavior,
+                ),
+            ),
+            ui.setting(
+                "Snap to grid",
+                Some("Snap annotations to the 8 px grid while drawing or dragging."),
+                ui.toggle(
+                    "settings-snap-to-grid",
+                    "Snap to grid",
+                    preferences.editor.snap.grid,
+                    PreferenceChange::SetSnapToGrid,
+                ),
+            ),
+            ui.setting(
+                "Every shape free-transform",
+                Some("Show resize and rotation handles on lines and arrows."),
+                ui.toggle(
+                    "settings-every-shape-free-transform",
+                    "Every shape free-transform",
+                    preferences.editor.every_shape_free_transform,
+                    PreferenceChange::SetEveryShapeFreeTransform,
+                ),
+            ),
+            ui.setting(
+                "Open with canvas focus",
+                Some("Hide editor tools until you leave canvas focus."),
+                ui.toggle(
+                    "settings-canvas-focus",
+                    "Open with canvas focus",
+                    preferences.editor.canvas_focus_on_open,
+                    PreferenceChange::SetCanvasFocusOnOpen,
+                ),
+            ),
+            ui.setting("Pen smoothing", None, smoothing_control(ui.palette, state)),
+        ],
+    )
+}
+
+fn smoothing_control(p: &Palette, state: &State) -> El {
+    let value = state
+        .settings_smoothing_preview
+        .unwrap_or(state.settings_preferences.editor.pen.smoothing);
+    let slider = value_slider(
+        p,
+        SliderSpec {
+            key: "settings-pen-smoothing",
+            label: "Pen smoothing",
+            min: 0,
+            max: 100,
+        },
+        f32::from(value),
+        |s, edit| match edit {
+            SliderEdit::Begin(value) | SliderEdit::Preview(value) => {
+                s.settings_smoothing_preview = Some(value);
+            }
+            SliderEdit::Cancel => s.settings_smoothing_preview = None,
+            SliderEdit::Finish(value) | SliderEdit::Commit(value) => {
+                s.settings_smoothing_preview = None;
+                s.change_app_setting(PreferenceChange::SetPenSmoothing(value));
+            }
+        },
+    );
+    col()
+        .w_full()
+        .max_w(220.0)
+        .gap(3.0)
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .child(text(format!("{value}%")).font(p.label()).a11y_hidden()),
+        )
+        .child(slider)
+}

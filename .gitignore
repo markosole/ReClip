@@ -1,0 +1,47 @@
+# Rust and native build output
+**/target/
+**/*.rs.bk
+*.pdb
+*.ilk
+*.dmp
+*.stackdump
+
+# Editors and local tooling
+.idea/
+.vscode/
+*.user
+*.suo
+*.code-workspace
+
+# Generated capture/test output
+/artifacts/
+/snapshots/actual/
+/crates/runeshot-ui/runeshot-*.png
+/crates/runeshot-ui/runeshot-*-tree.json
+*.partial
+*.log
+
+# Local configuration and credentials (commit example files explicitly)
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.pem
+
+# Internal files and folders must stay private if copied here
+/Backups/
+/Invoices/
+/Project info/
+/Secure/
+/Docs/
+/Design/
+/PROJECT.md
+/PUBLIC_RELEASE_SECURITY_PLAYBOOK.md
+/verification/AGENT_TESTING.md
+
+# OS noise
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/

@@ -1,0 +1,17 @@
+[package]
+name = "runeshot-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+default-run = "runeshot-ui"
+
+[dependencies]
+rune.workspace = true
+runeshot-app.workspace = true
+runeshot-domain.workspace = true
+runeshot-editor.workspace = true
+runeshot-export.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,27 @@
+#include "reclip-version.h"
+
+1 ICON "assets/runeshot.ico"
+
+1 VERSIONINFO
+FILEVERSION RECLIP_FILE_VERSION
+PRODUCTVERSION RECLIP_FILE_VERSION
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Reflect DEV"
+            VALUE "FileDescription", "ReClip"
+            VALUE "FileVersion", RECLIP_VERSION
+            VALUE "OriginalFilename", "ReClip.exe"
+            VALUE "ProductName", "ReClip"
+            VALUE "ProductVersion", RECLIP_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

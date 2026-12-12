@@ -1,0 +1,30 @@
+[package]
+name = "runeshot-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "reclip"
+path = "src/main.rs"
+
+[dependencies]
+rune.workspace = true
+runeshot-capture.workspace = true
+runeshot-app.workspace = true
+runeshot-domain.workspace = true
+runeshot-export.workspace = true
+runeshot-platform-windows.workspace = true
+runeshot-ui.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+embed-resource = "3.0.12"
+
+[dev-dependencies]
+runeshot-editor.workspace = true
+
+[lints]
+workspace = true

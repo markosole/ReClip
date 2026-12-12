@@ -1,0 +1,70 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/runeshot-domain",
+    "crates/runeshot-editor",
+    "crates/runeshot-export",
+    "crates/runeshot-app",
+    "crates/runeshot-desktop",
+    "crates/runeshot-diagnostics",
+    "crates/runeshot-capture",
+    "crates/runeshot-platform-windows",
+    "crates/runeshot-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.99.1"
+
+[workspace.dependencies]
+rune = { git = "https://github.com/markosole/rune", rev = "f544ab29b63ecbbfd55a43618bad896de1714012", features = ["frame-profile"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+uuid = { version = "1.18", features = ["serde", "v4"] }
+windows = { version = "0.62.2" }
+png = "0.18"
+
+runeshot-domain = { path = "crates/runeshot-domain" }
+runeshot-editor = { path = "crates/runeshot-editor" }
+runeshot-export = { path = "crates/runeshot-export" }
+runeshot-app = { path = "crates/runeshot-app" }
+runeshot-diagnostics = { path = "crates/runeshot-diagnostics" }
+runeshot-ui = { path = "crates/runeshot-ui" }
+runeshot-capture = { path = "crates/runeshot-capture" }
+runeshot-platform-windows = { path = "crates/runeshot-platform-windows" }
+
+# Rune vendors fixes which are not inherited by downstream workspaces. Keep every entry on the
+# same immutable Rune revision and re-audit this table whenever Rune is updated.
+[patch.crates-io]
+winit = { git = "https://github.com/markosole/rune", rev = "f544ab29b63ecbbfd55a43618bad896de1714012" }
+sctk-adwaita = { git = "https://github.com/markosole/rune", rev = "f544ab29b63ecbbfd55a43618bad896de1714012" }
+parley_engine = { git = "https://github.com/markosole/rune", rev = "f544ab29b63ecbbfd55a43618bad896de1714012" }
+wgpu-hal = { git = "https://github.com/markosole/rune", rev = "f544ab29b63ecbbfd55a43618bad896de1714012" }
+naga = { git = "https://github.com/markosole/rune", rev = "f544ab29b63ecbbfd55a43618bad896de1714012" }
+accesskit_windows = { git = "https://github.com/markosole/rune", rev = "f544ab29b63ecbbfd55a43618bad896de1714012" }
+accesskit_atspi_common = { git = "https://github.com/markosole/rune", rev = "f544ab29b63ecbbfd55a43618bad896de1714012" }
+accesskit_macos = { git = "https://github.com/markosole/rune", rev = "f544ab29b63ecbbfd55a43618bad896de1714012" }
+
+[workspace.lints.rust]
+# Domain/capture/UI crates forbid unsafe code at their crate roots. The Windows adapter may use
+# small reviewed unsafe blocks at FFI boundaries, so the workspace can only warn globally.
+unsafe_code = "warn"
+missing_debug_implementations = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

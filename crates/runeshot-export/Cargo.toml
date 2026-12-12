@@ -1,0 +1,22 @@
+[package]
+name = "runeshot-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+png.workspace = true
+parley = "0.12.0"
+skrifa = "0.44.0"
+runeshot-domain.workspace = true
+runeshot-editor.workspace = true
+thiserror.workspace = true
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
