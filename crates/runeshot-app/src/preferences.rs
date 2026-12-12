@@ -9,7 +9,8 @@ use thiserror::Error;
 mod pen;
 pub use pen::{MAX_PEN_SWATCH_NAME_CHARS, MAX_PEN_SWATCHES, PenPreferences, PenSwatch};
 
-pub const USER_PREFERENCES_SCHEMA_VERSION: u32 = 6;
+pub const USER_PREFERENCES_SCHEMA_VERSION: u32 = 7;
+pub const DEFAULT_CAPTURE_SHORTCUT: &str = "ctrl+alt+s";
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -127,6 +128,7 @@ impl Default for EditorPreferences {
 pub struct CapturePreferences {
     pub default_media: CaptureMediaPreference,
     pub default_target: CaptureTargetPreference,
+    pub shortcut: String,
 }
 
 impl Default for CapturePreferences {
@@ -134,6 +136,7 @@ impl Default for CapturePreferences {
         Self {
             default_media: CaptureMediaPreference::Image,
             default_target: CaptureTargetPreference::Region,
+            shortcut: DEFAULT_CAPTURE_SHORTCUT.to_owned(),
         }
     }
 }
@@ -359,6 +362,7 @@ impl UserPreferences {
             }
             PreferenceChange::SetDefaultMedia(media) => self.capture.default_media = media,
             PreferenceChange::SetDefaultTarget(target) => self.capture.default_target = target,
+            PreferenceChange::SetCaptureShortcut(shortcut) => self.capture.shortcut = shortcut,
             PreferenceChange::SetScreenshotAutoSave(enabled) => self.screenshot.auto_save = enabled,
             PreferenceChange::SetScreenshotFolder(folder) => self.screenshot.folder = folder,
             PreferenceChange::SetImageFormat(format) => self.screenshot.format = format,
@@ -411,6 +415,7 @@ pub enum PreferenceChange {
     RemovePenSwatch(PenSwatch),
     SetDefaultMedia(CaptureMediaPreference),
     SetDefaultTarget(CaptureTargetPreference),
+    SetCaptureShortcut(String),
     SetScreenshotAutoSave(bool),
     SetScreenshotFolder(Option<PathBuf>),
     SetImageFormat(ImageFormat),
@@ -692,6 +697,23 @@ mod tests {
             UserPreferences::decode_json(b"not json"),
             Err(PreferencesDecodeError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn capture_shortcuts_default_on_migration_and_round_trip() {
+        let mut old = serde_json::to_value(UserPreferences::default()).unwrap();
+        old["schema_version"] = 6.into();
+        old["capture"].as_object_mut().unwrap().remove("shortcut");
+        let decoded = UserPreferences::decode_json(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(decoded.migrated_from, Some(6));
+        let mut preferences = decoded.preferences;
+        assert_eq!(preferences.capture.shortcut, DEFAULT_CAPTURE_SHORTCUT);
+        assert!(preferences.apply(PreferenceChange::SetCaptureShortcut("ctrl+shift+f8".into())));
+        let bytes = preferences.to_pretty_json().unwrap();
+        assert_eq!(
+            UserPreferences::decode_json(&bytes).unwrap().preferences,
+            preferences
+        );
     }
 
     #[test]

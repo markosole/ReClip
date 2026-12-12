@@ -44,13 +44,14 @@ pub use settings::{MicrophoneOption, SettingsIntent, SettingsOutput};
 
 use icons::{Icon, icon};
 use responsive::{
-    EXPERT_BAR_HEIGHT, EXPERT_RAIL_WIDTH, ResponsiveLayout, STANDARD_BAR_HEIGHT, STATUS_BAR_HEIGHT,
-    WidthTier, inspector_max, inspector_min,
+    EXPERT_BAR_HEIGHT, EXPERT_RAIL_WIDTH, PANEL_GAP, ResponsiveLayout, STANDARD_BAR_HEIGHT,
+    STATUS_BAR_HEIGHT, WidthTier, inspector_max, inspector_min,
 };
 use tokens::{ContrastMode, Tokens};
 
 const CANVAS_WIDTH: f64 = 920.0;
 const CANVAS_HEIGHT: f64 = 518.0;
+const CANVAS_CORNER_RADIUS: f32 = 10.0;
 const MIN_SELECTION_WIDTH: f64 = 48.0;
 const MIN_SELECTION_HEIGHT: f64 = 32.0;
 const HANDLE_SIZE: f32 = 12.0;
@@ -370,6 +371,7 @@ pub enum EditorMenu {
     Shapes,
     Effects,
     MoreTools,
+    Export,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -627,6 +629,8 @@ pub struct State {
     settings_palette_editor: Option<settings::PaletteEditor>,
     settings_return_focus: Option<&'static str>,
     settings_smoothing_preview: Option<u8>,
+    settings_shortcut_draft: Option<rune::Shortcut>,
+    settings_shortcut_recording: bool,
     settings_open: bool,
     export_dialog_open: bool,
     settings_preferences: UserPreferences,
@@ -707,6 +711,8 @@ impl Default for State {
             settings_palette_editor: None,
             settings_return_focus: None,
             settings_smoothing_preview: None,
+            settings_shortcut_draft: None,
+            settings_shortcut_recording: false,
             settings_open: false,
             export_dialog_open: false,
             settings_preferences: UserPreferences::default(),
@@ -1554,6 +1560,7 @@ impl State {
         self.dismiss_transient_surfaces();
         self.settings_return_focus = None;
         self.settings_smoothing_preview = None;
+        self.clear_shortcut_recording();
         self.settings_open = true;
         self.request_settings_microphones();
     }
@@ -1577,6 +1584,7 @@ impl State {
         self.settings_microphone_picker_open = false;
         self.settings_palette_editor = None;
         self.settings_smoothing_preview = None;
+        self.clear_shortcut_recording();
         tx.focus(
             self.settings_return_focus.take().unwrap_or("app-settings"),
             true,
@@ -2252,6 +2260,17 @@ fn rune_icon_button(
     enabled: bool,
     on_press: impl Fn(&mut State) + 'static,
 ) -> El {
+    rune_icon_control(palette, key, label, icon_kind, state, enabled).on_press(on_press)
+}
+
+fn rune_icon_control(
+    palette: &Palette,
+    key: &'static str,
+    label: &'static str,
+    icon_kind: Icon,
+    state: IconButtonState,
+    enabled: bool,
+) -> El {
     let IconButtonState { selected, checked } = state;
     let ink = if enabled {
         if selected {
@@ -2281,7 +2300,7 @@ fn rune_icon_button(
             Color::TRANSPARENT
         })
         .border(
-            if selected { 2.0 } else { 1.0 },
+            1.0,
             if selected {
                 palette.border_strong
             } else {
@@ -2302,8 +2321,7 @@ fn rune_icon_button(
                     Color::TRANSPARENT
                 })
                 .a11y_hidden(),
-        )
-        .on_press(on_press);
+        );
     let button = match checked {
         Some(checked) => button.checked(checked),
         None => button,
@@ -2314,6 +2332,7 @@ fn rune_icon_button(
         }
         "copy" | "expert-copy" => button.shortcut_hint("Ctrl+C").help_keys(["Ctrl", "C"]),
         "save" | "expert-save" => button.shortcut_hint("Ctrl+S").help_keys(["Ctrl", "S"]),
+        "app-settings" => button.no_focus_ring(),
         "fit-canvas" => button.shortcut_hint("Ctrl+0").help_keys(["Ctrl", "0"]),
         "zoom-in" => button.shortcut_hint("Ctrl++").help_keys(["Ctrl", "+"]),
         "zoom-out" => button.shortcut_hint("Ctrl+-").help_keys(["Ctrl", "-"]),
@@ -2355,7 +2374,7 @@ fn split_button(
     let primary_alt_menu = Rc::clone(&on_menu);
     let primary_invoker = primary_key.clone();
     // Rune paints borders inside the box without reserving layout space for them.
-    let border_width = if state.selected { 2.0 } else { 1.0 };
+    let border_width = 1.0;
     let inner_radius = 6.0 - border_width;
     let primary = row()
         .key(primary_key)
@@ -2576,7 +2595,7 @@ fn inspector_section(
             .font(palette.heading())
             .color(palette.control_text),
     );
-    let mut min_height = palette.heading().line_px() + 12.0;
+    let mut min_height = palette.heading().line_px() + 8.0;
     let mut header = row()
         .key(format!("{key}-header"))
         .role("button")
@@ -2591,7 +2610,7 @@ fn inspector_section(
         .cursor(Cursor::Pointer)
         .w_full()
         .px(4.0)
-        .gap(7.0)
+        .gap(PANEL_GAP)
         .center_y()
         .radius(6.0)
         .hover(palette.surface_hover)
@@ -2624,8 +2643,8 @@ fn inspector_section(
         .role("group")
         .label(title)
         .w_full()
-        .gap(8.0)
-        .padding(10.0)
+        .gap(PANEL_GAP)
+        .padding(PANEL_GAP)
         .radius(8.0)
         .fill(palette.surface)
         .border(1.0, palette.border)
@@ -2822,6 +2841,7 @@ fn snap_toggle(
         .child(el().grow(1.0))
         .child(
             el().size(14.0, 14.0)
+                .center()
                 .radius(4.0)
                 .border(1.0, palette.border_strong)
                 .fill(if enabled {
@@ -2829,11 +2849,9 @@ fn snap_toggle(
                 } else {
                     Color::TRANSPARENT
                 })
-                .children(enabled.then(|| {
-                    icon(Icon::Confirm, palette.accent_text)
-                        .size(10.0, 10.0)
-                        .center()
-                }))
+                .children(
+                    enabled.then(|| icon(Icon::Confirm, palette.accent_text).size(12.0, 12.0)),
+                )
                 .a11y_hidden(),
         )
         .on_press(move |s: &mut State| s.toggle_snap(flag))
@@ -3011,7 +3029,7 @@ fn inspector_toggle(
     layout: ResponsiveLayout,
 ) -> El {
     let drawer = matches!(layout.width_tier, WidthTier::Overlay);
-    let selected = if drawer {
+    let open = if drawer {
         state.inspector_drawer_is_open()
     } else {
         !state.inspector_is_collapsed()
@@ -3019,18 +3037,17 @@ fn inspector_toggle(
     rune_icon_button(
         palette,
         key,
-        if (drawer && !state.inspector_drawer_is_open())
-            || (!drawer && state.inspector_is_collapsed())
-        {
-            "Open inspector"
-        } else {
+        if open {
             "Close inspector"
+        } else {
+            "Open inspector"
         },
         Icon::Collapse,
-        IconButtonState::toggle(selected),
+        IconButtonState::command(false),
         true,
         move |s| s.toggle_inspector_for_layout(layout, key),
     )
+    .checked(open)
     .help("Toggle inspector")
     .help_keys(["F4"])
     .shortcut_hint("F4")
@@ -3063,21 +3080,28 @@ fn editor_capture_actions(
     ]
 }
 
-fn more_tools_button(state: &State, palette: &Palette) -> El {
-    let open = state.editor_overlay_surface_is_open(EditorMenu::MoreTools);
+fn editor_menu_button(
+    state: &State,
+    palette: &Palette,
+    key: &'static str,
+    label: &'static str,
+    icon: Icon,
+    menu: EditorMenu,
+) -> El {
+    let open = state.editor_overlay_surface_is_open(menu);
     rune_icon_button(
         palette,
-        "more-tools",
-        "More tools",
-        Icon::More,
+        key,
+        label,
+        icon,
         IconButtonState::command(open),
         true,
-        |s| s.open_editor_overlay(EditorMenu::MoreTools, "more-tools"),
+        move |s| s.open_editor_overlay(menu, key),
     )
     .expanded(open)
-    .on_key(|s: &mut State, event, _| {
+    .on_key(move |s: &mut State, event, _| {
         if event.key == Key::Down && event.mods.alt {
-            s.open_editor_overlay(EditorMenu::MoreTools, "more-tools");
+            s.open_editor_overlay(menu, key);
             true
         } else {
             false
@@ -3085,21 +3109,21 @@ fn more_tools_button(state: &State, palette: &Palette) -> El {
     })
 }
 
+fn editor_tool_button(state: &State, palette: &Palette, key: &'static str, tool: EditorTool) -> El {
+    rune_icon_button(
+        palette,
+        key,
+        tool.label(),
+        tool.icon(),
+        IconButtonState::toggle(state.active_editor_tool() == tool),
+        true,
+        move |s| s.activate_tool(tool),
+    )
+}
+
 #[allow(clippy::too_many_lines)]
 fn editor_toolbar(state: &State, palette: &Palette, layout: ResponsiveLayout) -> El {
-    let tool = |mode: EditorTool, key: &'static str| {
-        let selected = state.active_editor_tool() == mode;
-        rune_icon_button(
-            palette,
-            key,
-            mode.label(),
-            mode.icon(),
-            IconButtonState::toggle(selected),
-            true,
-            move |s| s.activate_tool(mode),
-        )
-        .help(mode.label())
-    };
+    let tool = |mode, key| editor_tool_button(state, palette, key, mode);
 
     let tool_group = |key, label, menu, group_icon, last: Option<EditorTool>, default_tool| {
         let tool = last.unwrap_or(default_tool);
@@ -3120,7 +3144,7 @@ fn editor_toolbar(state: &State, palette: &Palette, layout: ResponsiveLayout) ->
         )
     };
 
-    let mut toolbar = row()
+    row()
         .key("editor-toolbar")
         .role("toolbar")
         .label("Annotation and output commands")
@@ -3131,50 +3155,42 @@ fn editor_toolbar(state: &State, palette: &Palette, layout: ResponsiveLayout) ->
         } else {
             8.0
         })
-        .gap(4.0)
+        .gap(if matches!(layout.width_tier, WidthTier::Overlay) {
+            2.0
+        } else {
+            4.0
+        })
         .center_y()
         .fill(palette.surface)
-        .border(1.0, palette.border)
-        .children(editor_capture_actions(state, palette, "new-capture-editor"));
-    toolbar = match layout.width_tier {
-        WidthTier::Full => toolbar
-            .child(separator(palette, 24.0))
-            .child(tool(EditorTool::Select, "tool-select"))
-            .child(tool(EditorTool::Pen, "tool-pen"))
-            .child(tool(EditorTool::Eraser, "tool-eraser"))
-            .child(tool(EditorTool::Highlighter, "tool-highlighter"))
-            .child(tool(EditorTool::Arrow, "tool-arrow"))
-            .child(tool_group(
-                "shapes-split",
-                "Shapes",
-                EditorMenu::Shapes,
-                Icon::Shape,
-                state.last_shape,
-                EditorTool::Rectangle,
-            ))
-            .child(tool(EditorTool::Text, "tool-text"))
-            .child(tool_group(
-                "effects-split",
-                "Effects",
-                EditorMenu::Effects,
-                Icon::Effects,
-                state.last_effect,
-                EditorTool::Blur,
-            ))
-            .child(tool(EditorTool::Step, "tool-step"))
-            .child(tool(EditorTool::Crop, "tool-crop"))
-            .child(separator(palette, 24.0)),
-        WidthTier::Compact => toolbar
-            .child(separator(palette, 24.0))
-            .child(tool(EditorTool::Select, "tool-select"))
-            .child(tool(EditorTool::Pen, "tool-pen"))
-            .child(tool(EditorTool::Highlighter, "tool-highlighter"))
-            .child(tool(EditorTool::Arrow, "tool-arrow"))
-            .child(tool(state.active_editor_tool(), "tool-active"))
-            .child(separator(palette, 24.0)),
-        WidthTier::Overlay => toolbar.child(tool(state.active_editor_tool(), "tool-active")),
-    };
-    toolbar
+        .border_sides([0.0, 0.0, 1.0, 0.0], palette.border)
+        .children(editor_capture_actions(state, palette, "new-capture-editor"))
+        .child(separator(palette, 24.0))
+        .child(tool(EditorTool::Select, "tool-select"))
+        .child(tool(EditorTool::Pan, "tool-pan"))
+        .child(tool(EditorTool::Pen, "tool-pen"))
+        .child(tool(EditorTool::Eraser, "tool-eraser"))
+        .child(tool(EditorTool::Highlighter, "tool-highlighter"))
+        .child(tool(EditorTool::Arrow, "tool-arrow"))
+        .child(tool_group(
+            "shapes-split",
+            "Shapes",
+            EditorMenu::Shapes,
+            Icon::Shape,
+            state.last_shape,
+            EditorTool::Rectangle,
+        ))
+        .child(tool(EditorTool::Text, "tool-text"))
+        .child(tool_group(
+            "effects-split",
+            "Effects",
+            EditorMenu::Effects,
+            Icon::Effects,
+            state.last_effect,
+            EditorTool::Blur,
+        ))
+        .child(tool(EditorTool::Step, "tool-step"))
+        .child(tool(EditorTool::Crop, "tool-crop"))
+        .child(separator(palette, 24.0))
         .child(rune_icon_button(
             palette,
             "undo",
@@ -3216,7 +3232,14 @@ fn editor_toolbar(state: &State, palette: &Palette, layout: ResponsiveLayout) ->
             true,
             |s| s.emit_editor(EditorIntent::Save, "Save requested"),
         ))
-        .child(more_tools_button(state, palette))
+        .child(editor_menu_button(
+            state,
+            palette,
+            "more-tools",
+            "More tools",
+            Icon::More,
+            EditorMenu::MoreTools,
+        ))
         .child(inspector_toggle(state, palette, "toggle-inspector", layout))
         .child(rune_icon_button(
             palette,
@@ -3227,6 +3250,25 @@ fn editor_toolbar(state: &State, palette: &Palette, layout: ResponsiveLayout) ->
             true,
             State::show_app_settings,
         ))
+}
+
+fn export_menu_items(palette: &Palette) -> [El; 2] {
+    use runeshot_app::ImageFormat::{Jpeg, Png};
+    [
+        ("export-png", "Export PNG…", Png, "Choose a PNG destination"),
+        (
+            "export-jpeg",
+            "Export JPEG…",
+            Jpeg,
+            "Choose a JPEG destination",
+        ),
+    ]
+    .map(|(key, label, format, status)| {
+        menu_row(palette, key, label, Icon::Save, move |s| {
+            s.dismiss_editor_overlay();
+            s.emit_editor(EditorIntent::Export(format), status);
+        })
+    })
 }
 
 #[allow(clippy::too_many_lines)]
@@ -3303,6 +3345,10 @@ fn editor_menu_surface(overlay: &EditorOverlayState, palette: &Palette) -> El {
                     s.dismiss_editor_overlay();
                 },
             )),
+        EditorMenu::Export => {
+            let [png, jpeg] = export_menu_items(palette);
+            rows.child(png.autofocus()).child(jpeg)
+        }
         EditorMenu::MoreTools => rows
             .child(
                 menu_row(palette, "menu-pen", "Pen", Icon::Pen, |s| {
@@ -3325,32 +3371,7 @@ fn editor_menu_surface(overlay: &EditorOverlayState, palette: &Palette) -> El {
                 s.activate_tool(EditorTool::Pan);
                 s.dismiss_editor_overlay();
             }))
-            .child(menu_row(
-                palette,
-                "export-png",
-                "Export PNG…",
-                Icon::Save,
-                |s| {
-                    s.dismiss_editor_overlay();
-                    s.emit_editor(
-                        EditorIntent::Export(runeshot_app::ImageFormat::Png),
-                        "Choose a PNG destination",
-                    );
-                },
-            ))
-            .child(menu_row(
-                palette,
-                "export-jpeg",
-                "Export JPEG…",
-                Icon::Save,
-                |s| {
-                    s.dismiss_editor_overlay();
-                    s.emit_editor(
-                        EditorIntent::Export(runeshot_app::ImageFormat::Jpeg),
-                        "Choose a JPEG destination",
-                    );
-                },
-            ))
+            .children(export_menu_items(palette))
             .child(menu_row(
                 palette,
                 "more-shapes",
@@ -3416,6 +3437,7 @@ fn editor_menu_surface(overlay: &EditorOverlayState, palette: &Palette) -> El {
             EditorMenu::Shapes => "Shapes menu",
             EditorMenu::Effects => "Effects menu",
             EditorMenu::MoreTools => "More tools menu",
+            EditorMenu::Export => "Export menu",
         })
         .focus_group()
         .w(232.0)
@@ -3823,7 +3845,7 @@ fn selection_actions(state: &State, palette: &Palette) -> El {
 fn inspector_tool_summary(state: &State, palette: &Palette) -> El {
     text(style_inspector::target_label(state))
         .w_full()
-        .padding(12.0)
+        .padding(PANEL_GAP)
         .radius(8.0)
         .fill(palette.surface)
         .font(palette.heading())
@@ -3878,7 +3900,7 @@ fn keyboard_help(palette: &Palette) -> El {
 }
 
 #[allow(clippy::too_many_lines)]
-fn inspector(state: &State, palette: &Palette, width: f32, compact: bool) -> El {
+fn inspector(state: &State, palette: &Palette, width: f32) -> El {
     let rect = state.selection.rect();
     let geometry = format!(
         "{:.0}, {:.0}  ·  {:.0} × {:.0}",
@@ -3913,7 +3935,7 @@ fn inspector(state: &State, palette: &Palette, width: f32, compact: bool) -> El 
         .role("tabpanel")
         .label("Style inspector")
         .w_full()
-        .gap(10.0)
+        .gap(PANEL_GAP)
         .child(inspector_tool_summary(state, palette))
         .child(style_inspector::appearance(state, palette))
         .child(inspector_section(
@@ -3925,7 +3947,7 @@ fn inspector(state: &State, palette: &Palette, width: f32, compact: bool) -> El 
             state.inspector_section_is_collapsed(DocumentInspectorSection::Transform),
             col()
                 .w_full()
-                .gap(7.0)
+                .gap(PANEL_GAP)
                 .child(object_editing::transform_fields(
                     state,
                     palette,
@@ -4009,7 +4031,7 @@ fn inspector(state: &State, palette: &Palette, width: f32, compact: bool) -> El 
         .role("tabpanel")
         .label("Layers inspector")
         .w_full()
-        .gap(8.0)
+        .gap(PANEL_GAP)
         .child(inspector_section(
             palette,
             "layers-section",
@@ -4040,7 +4062,7 @@ fn inspector(state: &State, palette: &Palette, width: f32, compact: bool) -> El 
         .role("tabpanel")
         .label("History inspector")
         .w_full()
-        .gap(8.0)
+        .gap(PANEL_GAP)
         .child(inspector_section(
             palette,
             "history-section",
@@ -4069,10 +4091,10 @@ fn inspector(state: &State, palette: &Palette, width: f32, compact: bool) -> El 
         .min_w(width)
         .max_w(width)
         .h_full()
-        .padding(if compact { 8.0 } else { 12.0 })
-        .gap(if compact { 4.0 } else { 10.0 })
+        .padding(PANEL_GAP)
+        .gap(PANEL_GAP)
         .fill(palette.bar)
-        .border(1.0, palette.border)
+        .border_sides([0.0, 0.0, 0.0, 1.0], palette.border)
         .child(rune_tabs(palette, state.inspector_tab_value()))
         .child(
             col()
@@ -4088,22 +4110,71 @@ fn inspector(state: &State, palette: &Palette, width: f32, compact: bool) -> El 
         )
 }
 
-fn expert_tool_rail(state: &State, palette: &Palette, layout: ResponsiveLayout) -> El {
-    let active_tool = state.active_editor_tool();
-    let normal_height = matches!(layout.height_tier, responsive::HeightTier::Normal);
-    let tool = |value: EditorTool, key: &'static str| {
-        let selected = state.active_editor_tool() == value;
-        rune_icon_button(
-            palette,
-            key,
-            value.label(),
-            value.icon(),
-            IconButtonState::toggle(selected),
-            true,
-            move |s| s.activate_tool(value),
-        )
-        .help(value.label())
-    };
+fn expert_tool_rail(state: &State, palette: &Palette) -> El {
+    let tool = |key, tool| editor_tool_button(state, palette, key, tool);
+    let target = state.current_palette_color_target();
+    let sampler = rune_icon_control(
+        palette,
+        "rail-eyedropper",
+        "Pick color from canvas",
+        Icon::Eyedropper,
+        IconButtonState::toggle(target.is_some() && state.color_sampler.armed == target),
+        target.is_some(),
+    )
+    .help(if target.is_some() {
+        "Pick color from canvas (2 × 2 image pixels)"
+    } else {
+        "Select a tool or annotation with a color to sample"
+    })
+    .on_press_tx(move |s: &mut State, tx| {
+        if let Some(target) = target {
+            s.arm_color_sampling(target, tx);
+        }
+    });
+    let groups = [
+        (
+            "Selection and framing",
+            vec![
+                tool("rail-select", EditorTool::Select),
+                tool("rail-pan", EditorTool::Pan),
+                tool("rail-crop", EditorTool::Crop),
+            ],
+        ),
+        (
+            "Drawing and color",
+            vec![
+                tool("rail-pen", EditorTool::Pen),
+                tool("rail-highlighter", EditorTool::Highlighter),
+                tool("rail-eraser", EditorTool::Eraser),
+                sampler,
+            ],
+        ),
+        (
+            "Shapes",
+            vec![
+                tool("rail-line", EditorTool::Line),
+                tool("rail-arrow", EditorTool::Arrow),
+                tool("rail-rectangle", EditorTool::Rectangle),
+                tool("rail-rounded-rectangle", EditorTool::RoundedRectangle),
+                tool("rail-ellipse", EditorTool::Ellipse),
+            ],
+        ),
+        (
+            "Labels",
+            vec![
+                tool("rail-text", EditorTool::Text),
+                tool("rail-step", EditorTool::Step),
+            ],
+        ),
+        (
+            "Effects",
+            vec![
+                tool("rail-blur", EditorTool::Blur),
+                tool("rail-pixelate", EditorTool::Pixelate),
+                tool("rail-redact", EditorTool::Redact),
+            ],
+        ),
+    ];
     let mut rail = col()
         .key("expert-tool-rail")
         .role("toolbar")
@@ -4112,50 +4183,25 @@ fn expert_tool_rail(state: &State, palette: &Palette, layout: ResponsiveLayout) 
         .min_w(EXPERT_RAIL_WIDTH)
         .max_w(EXPERT_RAIL_WIDTH)
         .h_full()
-        .py(7.0)
+        .padding(4.0)
         .gap(2.0)
-        .center()
         .fill(palette.bar)
-        .border(1.0, palette.border)
-        .child(tool(EditorTool::Select, "rail-select"))
-        .child(tool(EditorTool::Pan, "rail-pan"))
-        .child(tool(EditorTool::Pen, "rail-pen"))
-        .child(tool(EditorTool::Highlighter, "rail-highlighter"))
-        .child(tool(EditorTool::Arrow, "rail-arrow"))
-        .child(tool(EditorTool::Rectangle, "rail-rectangle"));
-    if normal_height {
-        rail = rail
-            .child(tool(EditorTool::Line, "rail-line"))
-            .child(tool(EditorTool::Ellipse, "rail-ellipse"))
-            .child(tool(EditorTool::Text, "rail-text"))
-            .child(tool(EditorTool::Blur, "rail-blur"))
-            .child(tool(EditorTool::Step, "rail-step"))
-            .child(tool(EditorTool::Crop, "rail-crop"));
-    }
-    let active_is_fixed = matches!(
-        active_tool,
-        EditorTool::Select
-            | EditorTool::Pan
-            | EditorTool::Pen
-            | EditorTool::Highlighter
-            | EditorTool::Arrow
-            | EditorTool::Rectangle
-            | EditorTool::Eraser
-    ) || normal_height
-        && matches!(
-            active_tool,
-            EditorTool::Line
-                | EditorTool::Ellipse
-                | EditorTool::Text
-                | EditorTool::Blur
-                | EditorTool::Step
-                | EditorTool::Crop
+        .border_sides([0.0, 1.0, 0.0, 0.0], palette.border);
+    for (index, (label, tools)) in groups.into_iter().enumerate() {
+        if index != 0 {
+            rail = rail.child(el().w_full().h(1.0).fill(palette.border).a11y_hidden());
+        }
+        rail = rail.child(
+            row()
+                .role("group")
+                .label(label)
+                .w_full()
+                .gap(2.0)
+                .flex_wrap()
+                .children(tools),
         );
-    if !active_is_fixed {
-        rail = rail.child(tool(active_tool, "rail-active-tool"));
     }
-    rail.child(el().grow(1.0))
-        .child(tool(EditorTool::Eraser, "rail-eraser"))
+    rail
 }
 
 fn expert_global_bar(state: &State, palette: &Palette, layout: ResponsiveLayout) -> El {
@@ -4169,13 +4215,16 @@ fn expert_global_bar(state: &State, palette: &Palette, layout: ResponsiveLayout)
         .gap(4.0)
         .center_y()
         .fill(palette.surface)
-        .border(1.0, palette.border)
+        .border_sides([0.0, 0.0, 1.0, 0.0], palette.border)
         .children(editor_capture_actions(state, palette, "expert-new-capture"));
     if !matches!(layout.width_tier, WidthTier::Overlay) && palette.show_secondary {
         bar = bar.child(separator(palette, 22.0)).child(
             text(&state.document_title)
                 .font(palette.title())
-                .color(palette.control_text),
+                .color(palette.control_text)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
         );
         bar = bar.child(if state.editor_is_dirty() {
             text("Modified")
@@ -4227,7 +4276,14 @@ fn expert_global_bar(state: &State, palette: &Palette, layout: ResponsiveLayout)
             true,
             |s| s.emit_editor(EditorIntent::Save, "Save requested"),
         ))
-        .child(more_tools_button(state, palette))
+        .child(editor_menu_button(
+            state,
+            palette,
+            "expert-export",
+            "Export",
+            Icon::Export,
+            EditorMenu::Export,
+        ))
         .child(inspector_toggle(
             state,
             palette,
@@ -4336,27 +4392,13 @@ fn component_story(story: ComponentStoryState, palette: &Palette) -> El {
         ))
 }
 
-fn inspector_divider(palette: &Palette, dpi_scale: f64) -> El {
-    el().key("inspector-divider")
-        .w(8.0)
-        .h_full()
-        .center()
-        .a11y_hidden()
-        .child(
-            el().key("inspector-divider-line")
-                .w(ui_scalar(1.0 / dpi_scale.max(0.5)))
-                .h_full()
-                .fill(palette.border),
-        )
-}
-
-fn inspector_splitter(palette: &Palette, dpi_scale: f64, state: &State) -> El {
+fn inspector_splitter(state: &State) -> El {
     let width = state.inspector_width();
     let mode = state.workspace_mode;
     el().key("inspector-splitter")
         .role("separator")
         .label("Resize inspector")
-        .w(8.0)
+        .w(PANEL_GAP)
         .h_full()
         .focusable(true)
         .cursor(Cursor::ResizeColumn)
@@ -4378,14 +4420,6 @@ fn inspector_splitter(palette: &Palette, dpi_scale: f64, state: &State) -> El {
             s.resize_inspector_by(delta);
             true
         })
-        .child(
-            el().key("inspector-splitter-line")
-                .w(ui_scalar(1.0 / dpi_scale.max(0.5)))
-                .h_full()
-                .center()
-                .fill(palette.border_strong)
-                .a11y_hidden(),
-        )
 }
 
 fn selected_node_handles(node_key: &str, width: f32, height: f32, palette: &Palette) -> Vec<El> {
@@ -4753,14 +4787,15 @@ fn editing_workspace(
             "Canvas. Ctrl+0 fits the image, Ctrl+1 shows actual pixels, and Space-drag pans the view.",
         )
         .focusable(true)
+        .focus_ring(2.0, -2.0, palette.accent)
         // Let the canvas finish inline editing before it dispatches another gesture.
         .preserve_focus_on_press(state.text_is_editing())
         .grow(1.0)
         .min_w(0.0)
         .w_full()
         .h_full()
-        .radius(10.0)
-        .clip_rounded(10.0)
+        .radius(CANVAS_CORNER_RADIUS)
+        .clip_rounded(CANVAS_CORNER_RADIUS)
         .cursor(if state.active_editor_tool()==EditorTool::Pan || state.canvas_space_pan_held || state.canvas_pan_drag.is_some() {
             Cursor::Grab
         } else if state.color_sampling_active() {
@@ -4770,8 +4805,6 @@ fn editing_workspace(
         } else {
             Cursor::Default
         })
-        .fill(palette.canvas_bg)
-        .border(1.0, palette.border)
         .on_key(State::canvas_key)
         .on_key_up(State::canvas_key_up)
         .on_wheel(State::handle_canvas_wheel)
@@ -4784,7 +4817,7 @@ fn editing_workspace(
             }
         })
         .on_drag(move |s: &mut State, drag, tx| s.handle_canvas_drag(drag, tx, layout));
-    let mut canvas = decorative_shadow(canvas, palette, 0.0, 24.0).child(layout_probe);
+    let mut canvas = canvas.child(layout_probe);
     if state.active_editor_tool() == EditorTool::Select {
         canvas = canvas.on_double_press_tx(State::edit_text_on_double_press);
     }
@@ -4862,13 +4895,37 @@ fn editing_workspace(
             .child(selection_overlay(state, palette))
             .child(selection_actions(state, palette));
     }
+    // Reserve the frame stroke outside the clipped viewport. The viewport is also
+    // the input and layout surface, so Fit and pointer coordinates share its bounds.
+    let canvas_frame = decorative_shadow(
+        col()
+            .key("capture-canvas-frame")
+            .w_full()
+            .h_full()
+            .radius(CANVAS_CORNER_RADIUS)
+            .fill(palette.canvas_bg)
+            .border(1.0, palette.border)
+            .border_layout()
+            .child(canvas),
+        palette,
+        0.0,
+        24.0,
+    );
+    let docked_width = if state.canvas_focus_enabled() || state.inspector_is_collapsed() {
+        None
+    } else {
+        layout.docked_inspector_width(state.workspace_mode, state.inspector_width())
+    };
+    let show_splitter = docked_width.is_some() && layout.shows_adjustable_splitter();
     let center = col()
         .key("canvas-column")
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .gap(layout.gap())
-        .child(canvas);
+        .py(PANEL_GAP)
+        .pl(PANEL_GAP)
+        .pr(if show_splitter { 0.0 } else { PANEL_GAP })
+        .child(canvas_frame);
     let mut workspace = row()
         .key("editing-workspace")
         .role("group")
@@ -4876,24 +4933,16 @@ fn editing_workspace(
         .w_full()
         .h_full()
         .min_h(0.0)
-        .gap(layout.gap())
         .center()
         .fill(palette.bg);
     if state.workspace_mode == EditorWorkspaceMode::Expert && !state.canvas_focus_enabled() {
-        workspace = workspace.child(expert_tool_rail(state, palette, layout));
+        workspace = workspace.child(expert_tool_rail(state, palette));
     }
     workspace = workspace.child(center);
-    if !state.canvas_focus_enabled()
-        && !state.inspector_is_collapsed()
-        && let Some(width) =
-            layout.docked_inspector_width(state.workspace_mode, state.inspector_width())
-    {
-        workspace = workspace.child(if layout.shows_adjustable_splitter() {
-            inspector_splitter(palette, dpi_scale, state)
-        } else {
-            inspector_divider(palette, dpi_scale)
-        });
-        workspace = workspace.child(inspector(state, palette, width, layout.inspector_compact()));
+    if let Some(width) = docked_width {
+        workspace = workspace
+            .children(show_splitter.then(|| inspector_splitter(state)))
+            .child(inspector(state, palette, width));
     }
     workspace
 }
@@ -4910,7 +4959,11 @@ fn stage(state: &State, palette: &Palette, dpi_scale: f64, layout: ResponsiveLay
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .padding(layout.canvas_padding())
+        .padding(if state.workspace == WorkspaceState::Editing {
+            0.0
+        } else {
+            layout.launcher_padding()
+        })
         .center()
         .fill(palette.bg)
         .child(content)
@@ -4951,7 +5004,7 @@ fn status_bar(state: &State, palette: &Palette, layout: ResponsiveLayout) -> El 
         .gap(12.0)
         .center_y()
         .fill(palette.bar)
-        .border(1.0, palette.border.alpha(0.65))
+        .border_sides([1.0, 0.0, 0.0, 0.0], palette.border)
         .child(
             el().size(7.0, 7.0)
                 .radius(3.5)
@@ -5014,24 +5067,21 @@ fn status_bar(state: &State, palette: &Palette, layout: ResponsiveLayout) -> El 
                 "fit-canvas",
                 "Fit canvas",
                 Icon::Fit,
-                IconButtonState::toggle(matches!(
-                    state
-                        .document_runtime()
-                        .map(|runtime| runtime.view().canvas().zoom()),
-                    Some(CanvasZoom::Fit)
-                )),
+                IconButtonState::command(false),
                 state.document_runtime().is_some(),
                 State::set_fit,
             )
+            .checked(matches!(
+                state
+                    .document_runtime()
+                    .map(|runtime| runtime.view().canvas().zoom()),
+                Some(CanvasZoom::Fit)
+            ))
             .size(32.0, 32.0),
         )
 }
 
-fn editor_overlay_invoker_is_visible(
-    state: &State,
-    layout: ResponsiveLayout,
-    invoker_key: &str,
-) -> bool {
+fn editor_overlay_invoker_is_visible(state: &State, invoker_key: &str) -> bool {
     if state.workspace != WorkspaceState::Editing || state.canvas_focus_enabled() {
         return false;
     }
@@ -5039,11 +5089,9 @@ fn editor_overlay_invoker_is_visible(
         "shapes-split-menu"
         | "shapes-split-primary"
         | "effects-split-menu"
-        | "effects-split-primary" => {
-            state.workspace_mode == EditorWorkspaceMode::Standard
-                && matches!(layout.width_tier, WidthTier::Full)
-        }
-        "more-tools" => true,
+        | "effects-split-primary"
+        | "more-tools" => state.workspace_mode == EditorWorkspaceMode::Standard,
+        "expert-export" => state.workspace_mode == EditorWorkspaceMode::Expert,
         _ => false,
     }
 }
@@ -5178,15 +5226,24 @@ fn editor_overlay_host(base: El, state: &State, palette: &Palette, layout: Respo
             .h_full()
             .on_background_press(State::dismiss_inspector_drawer);
         let width = layout.drawer_width(state.workspace_mode, state.inspector_width());
+        let toolbar_height = match state.workspace_mode {
+            EditorWorkspaceMode::Standard => STANDARD_BAR_HEIGHT,
+            EditorWorkspaceMode::Expert => EXPERT_BAR_HEIGHT,
+        };
         let invoker_key = drawer.invoker_key.clone();
         let surface = decorative_shadow(
             el().key("inspector-drawer")
                 .role("dialog")
                 .label("Annotation inspector drawer")
                 .w(width)
-                .pin(None, Some(8.0), Some(8.0), Some(8.0))
+                .pin(
+                    None,
+                    Some(toolbar_height),
+                    Some(0.0),
+                    Some(STATUS_BAR_HEIGHT),
+                )
                 .fill(palette.bar)
-                .child(inspector(state, palette, width, true)),
+                .child(inspector(state, palette, width)),
             palette,
             -12.0,
             20.0,
@@ -5200,7 +5257,7 @@ fn editor_overlay_host(base: El, state: &State, palette: &Palette, layout: Respo
     let Some(overlay) = state.editor_overlay.as_ref() else {
         return host;
     };
-    if !editor_overlay_invoker_is_visible(state, layout, &overlay.invoker_key) {
+    if !editor_overlay_invoker_is_visible(state, &overlay.invoker_key) {
         let expected = overlay.clone();
         return host.child(
             el().key("editor-overlay-missing-invoker")
@@ -5807,6 +5864,18 @@ mod tests {
         let board = element(runtime, "transparency-checkerboard");
         let captured = element(runtime, "captured-pixels");
         let canvas = element(runtime, "capture-canvas");
+        let frame = element(runtime, "capture-canvas-frame");
+        let [left, top, right, bottom] = frame.inset;
+        assert!(frame.inset.into_iter().all(|side| side > 0.0));
+        assert!(canvas.clips);
+        for (actual, expected) in canvas.rect.into_iter().zip([
+            frame.rect[0] + left,
+            frame.rect[1] + top,
+            frame.rect[2] - left - right,
+            frame.rect[3] - top - bottom,
+        ]) {
+            assert_near(f64::from(actual), f64::from(expected));
+        }
         assert_eq!(board.role, "none");
         assert_eq!(board.rect, captured.rect);
         assert_eq!(board.visible, captured.visible);
@@ -6350,6 +6419,21 @@ mod tests {
             );
         }
         click(&mut ui, "tool-crop");
+        settle(&mut ui);
+        for key in ["crop-rotate-left", "crop-rotate-right", "crop-reset"] {
+            let control = element(&ui, key);
+            assert_eq!(control.rect[2..], [30.0, 30.0]);
+            assert!(control.focusable && control.help.is_some());
+        }
+        for aspect in ["1:1", "16:9", "4:3", "Free"] {
+            click(&mut ui, "crop-aspect");
+            settle(&mut ui);
+            let label = format!("Crop aspect ratio: {aspect}");
+            assert_eq!(
+                element(&ui, "crop-aspect").label.as_deref(),
+                Some(label.as_str())
+            );
+        }
         let original = ui
             .state
             .document_runtime()
@@ -7013,10 +7097,16 @@ mod tests {
         settle(&mut ui);
         assert!(!ui.state.color_sampling_active());
         assert_eq!(ui.state.settings_preferences.editor.pen.sampled_color, None);
-        click(&mut ui, "sample-canvas-color");
+        ui.update(|s, _| s.set_workspace_mode(EditorWorkspaceMode::Expert));
+        settle(&mut ui);
+        let (x, y) = window_point(&ui, 21., 21.);
+        click(&mut ui, "rail-eyedropper");
+        assert_checked(&ui, "rail-eyedropper", Some("True"));
+        assert_eq!(ui.state.active_editor_tool(), EditorTool::Pen);
         ui.pointer_down(x, y);
         ui.pointer_up(x, y);
         settle(&mut ui);
+        assert_checked(&ui, "rail-eyedropper", Some("False"));
         assert_eq!(ui.state.undo_count(), 0);
         assert_eq!(
             ui.state.settings_preferences.editor.pen.sampled_color,
@@ -7097,7 +7187,7 @@ mod tests {
     }
 
     #[test]
-    fn drawing_tools_share_palette_and_width_while_selected_edits_stay_local() {
+    fn drawing_tools_share_palette_and_remember_selected_width_edits() {
         use runeshot_editor::{ArrowHead, LineCap, StrokePattern};
 
         let mut state = live_document_state_with_size(400, 240);
@@ -7227,7 +7317,24 @@ mod tests {
         };
         assert_eq!(arrow.line.style.width, 23.);
         assert_eq!(arrow.line.style.color.green(), 128.0 / 255.0);
-        assert_eq!(ui.state.drawing_width(), 20.);
+        assert_eq!(ui.state.drawing_width(), 23.);
+        activate(&mut ui, EditorTool::Ellipse);
+        let (x, y) = ui.find("capture-canvas").unwrap();
+        ui.pointer_down(x + 25., y - 70.);
+        ui.pointer_move(x + 105., y - 15.);
+        ui.pointer_up(x + 105., y - 15.);
+        settle(&mut ui);
+        let nodes = ui
+            .state
+            .document_runtime()
+            .unwrap()
+            .editor()
+            .document()
+            .nodes();
+        let NodeKind::Ellipse(ellipse) = nodes.last().unwrap().kind() else {
+            panic!("expected a new ellipse");
+        };
+        assert_eq!(ellipse.style.stroke.as_ref().unwrap().width, 23.);
     }
 
     #[test]
@@ -7275,6 +7382,49 @@ mod tests {
         };
         assert_eq!(badge.text_color.red(), 243.0 / 255.0);
         assert_eq!(badge.fill.red(), 79.0 / 255.0);
+    }
+
+    #[test]
+    fn capture_shortcut_records_a_physical_chord_and_waits_for_save() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut state = State::with_intent_sender(sender);
+        state.show_app_settings();
+        state.settings_page = settings::SettingsPage::Defaults;
+        let mut ui = runtime_with(state, true);
+        settle(&mut ui);
+        click(&mut ui, "settings-capture-shortcut");
+        let mods = rune::Mods {
+            ctrl: true,
+            alt: true,
+            ..Default::default()
+        };
+        ui.physical_input(rune::PhysicalInput::Key {
+            key: rune::PhysicalKeyCode::F8,
+            mods,
+            pressed: true,
+            repeat: false,
+        });
+        settle(&mut ui);
+        assert_eq!(
+            ui.state
+                .settings_shortcut_draft
+                .as_ref()
+                .unwrap()
+                .to_string(),
+            "ctrl+alt+f8"
+        );
+        assert!(!receiver.try_iter().any(|intent| matches!(
+            intent,
+            UiIntent::Settings(SettingsIntent::SaveCaptureShortcut { .. })
+        )));
+        click(&mut ui, "settings-capture-shortcut-save");
+        assert!(receiver.try_iter().any(|intent| matches!(intent,
+            UiIntent::Settings(SettingsIntent::SaveCaptureShortcut { document_id: None, shortcut })
+                if shortcut == "ctrl+alt+f8")));
+        assert_eq!(
+            ui.state.settings_preferences.capture.shortcut,
+            runeshot_app::DEFAULT_CAPTURE_SHORTCUT
+        );
     }
 
     #[test]
@@ -7889,16 +8039,8 @@ mod tests {
             state.set_fit();
             let mut ui = runtime_at(state, true, size, dpi);
             settle(&mut ui);
-            let full = ui.find("tool-pen").is_some();
             let expert = mode == EditorWorkspaceMode::Expert;
-            if expert {
-                click(&mut ui, "rail-pen");
-            } else if full {
-                click(&mut ui, "tool-pen");
-            } else {
-                click(&mut ui, "more-tools");
-                click(&mut ui, "menu-pen");
-            }
+            click(&mut ui, if expert { "rail-pen" } else { "tool-pen" });
             let flatten = |ui: &Runtime<State>| {
                 let doc = ui.state.document_runtime().unwrap();
                 runeshot_export::flatten_document(
@@ -7919,14 +8061,7 @@ mod tests {
                 source.bytes() != drawn.bytes(),
                 "Pen must change image pixels"
             );
-            if expert {
-                click(&mut ui, "rail-eraser");
-            } else if ui.find("tool-eraser").is_some() {
-                click(&mut ui, "tool-eraser");
-            } else {
-                click(&mut ui, "more-tools");
-                click(&mut ui, "menu-eraser");
-            }
+            click(&mut ui, if expert { "rail-eraser" } else { "tool-eraser" });
             ui.pointer_move(x, y);
             ui.frame(0.0);
             assert!(ui.find("eraser-brush-cursor").is_some());
@@ -9471,8 +9606,8 @@ mod tests {
         assert_eq!(element(&native, "tool-pen").fill, system.highlight);
         assert_eq!(
             native
-                .presented_pose("capture-canvas")
-                .expect("canvas pose")
+                .presented_pose("capture-canvas-frame")
+                .expect("canvas frame pose")
                 .shadows(),
             &[]
         );
@@ -9499,8 +9634,8 @@ mod tests {
         );
         assert_eq!(
             manual
-                .presented_pose("capture-canvas")
-                .expect("manual high-contrast canvas pose")
+                .presented_pose("capture-canvas-frame")
+                .expect("manual high-contrast canvas frame pose")
                 .shadows(),
             &[]
         );
@@ -9523,8 +9658,8 @@ mod tests {
         ] {
             let runtime = runtime_with(State::default(), system_dark);
             let pose = runtime
-                .presented_pose("capture-canvas")
-                .expect("canvas pose");
+                .presented_pose("capture-canvas-frame")
+                .expect("canvas frame pose");
             let shadows = pose.shadows();
             assert_eq!(shadows.len(), 1);
             assert_eq!(shadows[0].color, expected);
@@ -9886,7 +10021,7 @@ mod tests {
         compact.frame(0.0);
         settle(&mut compact);
         for key in [
-            "tool-active",
+            "tool-pen",
             "undo",
             "redo",
             "copy",
@@ -9920,7 +10055,7 @@ mod tests {
         });
         compact.frame(0.0);
 
-        let essential = element(&compact, "tool-active");
+        let essential = element(&compact, "tool-pen");
         assert_eq!(essential.label.as_deref(), Some("Pen"));
         assert!(essential.visible[3] > 0.0);
         let status = text_element(&compact, "Ready");
@@ -9937,7 +10072,7 @@ mod tests {
             "expert-redo",
             "expert-copy",
             "expert-save",
-            "more-tools",
+            "expert-export",
             "expert-toggle-inspector",
             "app-settings",
             "zoom-out",
@@ -10633,16 +10768,17 @@ mod tests {
         );
         let rendered = canvas.rendered_document_rect();
         let captured = element(&runtime, "captured-pixels");
-        assert_eq!(
-            captured.rect,
-            [
-                ui_scalar(rendered.left()),
-                ui_scalar(rendered.top()),
-                ui_scalar(rendered.size().width()),
-                ui_scalar(rendered.size().height()),
-            ]
-        );
-        assert_eq!(captured.visible, standard_canvas);
+        for (actual, expected) in captured.rect.into_iter().zip([
+            rendered.left(),
+            rendered.top(),
+            rendered.size().width(),
+            rendered.size().height(),
+        ]) {
+            assert_near(f64::from(actual), expected);
+        }
+        for (actual, expected) in captured.visible.into_iter().zip(standard_canvas) {
+            assert_near(f64::from(actual), f64::from(expected));
+        }
         assert_ne!(captured.rect, captured.visible);
         assert!(runtime.find("capture-footer").is_none());
         assert!(runtime.find("selection-actions").is_none());
@@ -10944,6 +11080,7 @@ mod tests {
         for (width, height) in [
             (800.0, 560.0),
             (960.0, 640.0),
+            (980.0, 560.0),
             (1_280.0, 720.0),
             (1_600.0, 900.0),
         ] {
@@ -10951,20 +11088,22 @@ mod tests {
                 for mode in [EditorWorkspaceMode::Standard, EditorWorkspaceMode::Expert] {
                     let state = State {
                         workspace_mode: mode,
+                        document_title: "A long screenshot filename ".repeat(20),
                         ..State::default()
                     };
                     let mut runtime = runtime_at(state, true, (width, height), scale);
                     settle(&mut runtime);
-                    let canvas = element(&runtime, "capture-canvas");
+                    let frame = element(&runtime, "capture-canvas-frame");
                     assert!(
-                        canvas.rect[2] > 0.0 && canvas.rect[3] > 0.0,
+                        frame.rect[2] > 0.0 && frame.rect[3] > 0.0,
                         "{mode:?} {width}x{height}@{scale}"
                     );
-                    assert!(canvas.rect[0] >= 0.0 && canvas.rect[1] >= 0.0);
+                    assert!(frame.rect[0] >= 0.0 && frame.rect[1] >= 0.0);
                     if width >= 980.0 {
-                        let inspector = element(&runtime, "annotation-inspector");
-                        assert!(inspector.rect[0] + inspector.rect[2] <= width + 0.5);
-                        assert!(inspector.rect[1] + inspector.rect[3] <= height + 0.5);
+                        let [x, y, w, h] = element(&runtime, "annotation-inspector").rect;
+                        assert_eq!(x + w, width);
+                        assert_eq!(y + h, height - STATUS_BAR_HEIGHT);
+                        assert_eq!(x - (frame.rect[0] + frame.rect[2]), PANEL_GAP);
                     } else {
                         assert!(runtime.find("annotation-inspector").is_none());
                         assert!(runtime.find("inspector-drawer").is_none());
@@ -10986,15 +11125,34 @@ mod tests {
                     );
                     assert!(toolbar.rect[0] + toolbar.rect[2] <= width + 0.5);
                     assert!(toolbar.rect[1] + toolbar.rect[3] <= height + 0.5);
+                    assert_eq!(frame.rect[1], toolbar.rect[3] + PANEL_GAP);
+                    assert_eq!(
+                        frame.rect[1] + frame.rect[3],
+                        height - STATUS_BAR_HEIGHT - PANEL_GAP
+                    );
                     if mode == EditorWorkspaceMode::Expert {
-                        let rail = element(&runtime, "expert-tool-rail");
-                        assert_eq!(rail.rect[2], EXPERT_RAIL_WIDTH);
-                        assert!(rail.rect[0] + rail.rect[2] <= width + 0.5);
-                        assert!(rail.rect[1] + rail.rect[3] <= height + 0.5);
+                        let [x, y, w, h] = element(&runtime, "expert-tool-rail").rect;
+                        assert_eq!([x, y, w], [0.0, toolbar.rect[3], EXPERT_RAIL_WIDTH]);
+                        assert_eq!(y + h, height - STATUS_BAR_HEIGHT);
+                        assert_eq!(frame.rect[0] - w, PANEL_GAP);
                     }
-                    for key in if mode == EditorWorkspaceMode::Standard {
-                        [
-                            "tool-active",
+                    let controls: &[&str] = if mode == EditorWorkspaceMode::Standard {
+                        &[
+                            "new-capture-editor",
+                            "new-recording-editor",
+                            "tool-select",
+                            "tool-pan",
+                            "tool-pen",
+                            "tool-eraser",
+                            "tool-highlighter",
+                            "tool-arrow",
+                            "shapes-split-primary",
+                            "shapes-split-menu",
+                            "tool-text",
+                            "effects-split-primary",
+                            "effects-split-menu",
+                            "tool-step",
+                            "tool-crop",
                             "undo",
                             "redo",
                             "copy",
@@ -11004,23 +11162,27 @@ mod tests {
                             "app-settings",
                         ]
                     } else {
-                        [
-                            "rail-arrow",
+                        &[
+                            "expert-new-capture",
+                            "new-recording-editor",
                             "expert-undo",
                             "expert-redo",
                             "expert-copy",
                             "expert-save",
-                            "more-tools",
+                            "expert-export",
                             "expert-toggle-inspector",
                             "app-settings",
                         ]
-                    } {
-                        if width < 980.0 {
-                            assert!(
-                                runtime.find(key).is_some(),
-                                "{mode:?} missing {key} at {width}"
-                            );
-                        }
+                    };
+                    for &key in controls {
+                        let control = element(&runtime, key);
+                        assert!(
+                            control.rect[0] >= toolbar.rect[0]
+                                && control.rect[0] + control.rect[2]
+                                    <= toolbar.rect[0] + toolbar.rect[2] + 0.5
+                                && control.visible[2] >= control.rect[2] - 0.5,
+                            "{mode:?} {key} clipped at {width}x{height}@{scale}"
+                        );
                     }
                     if width < 980.0 {
                         let before = element(&runtime, "capture-canvas").rect;
@@ -11030,9 +11192,10 @@ mod tests {
                             "expert-toggle-inspector"
                         };
                         click(&mut runtime, toggle);
-                        let inspector = element(&runtime, "annotation-inspector");
-                        assert!(inspector.rect[0] + inspector.rect[2] <= width - 8.0 + 0.5);
-                        assert!(inspector.rect[1] + inspector.rect[3] <= height - 8.0 + 0.5);
+                        let [x, y, w, h] = element(&runtime, "annotation-inspector").rect;
+                        assert_eq!(x + w, width);
+                        assert_eq!(y, toolbar.rect[3]);
+                        assert_eq!(y + h, height - STATUS_BAR_HEIGHT);
                         assert_eq!(element(&runtime, "capture-canvas").rect, before);
                     }
                 }
@@ -11075,61 +11238,61 @@ mod tests {
             assert!(element(&runtime, "capture-canvas").rect[2] > 0.0);
         }
 
-        for height in [559.0, 560.0, 719.0] {
+        for height in [559.0, 560.0, 719.0, 720.0] {
             let runtime = runtime_at(State::default(), true, (1_280.0, height), 1.0);
             assert_eq!(
-                element(&runtime, "capture-canvas").rect[1],
-                STANDARD_BAR_HEIGHT + 8.0,
+                element(&runtime, "capture-canvas-frame").rect[1],
+                STANDARD_BAR_HEIGHT + PANEL_GAP,
                 "{height}"
             );
             assert!(element(&runtime, "capture-canvas").rect[3] > 0.0);
         }
-        let runtime = runtime_at(State::default(), true, (1_280.0, 720.0), 1.0);
-        assert_eq!(
-            element(&runtime, "capture-canvas").rect[1],
-            STANDARD_BAR_HEIGHT + 16.0
-        );
     }
 
     #[test]
-    fn expert_rail_keeps_hidden_active_tools_directly_reachable() {
-        let mut compact = live_document_state();
-        compact.set_workspace_mode(EditorWorkspaceMode::Expert);
-        compact.activate_tool(EditorTool::Text);
-        let compact = runtime_at(compact, true, (800.0, 560.0), 1.0);
-        assert!(compact.find("rail-text").is_none());
-        assert_eq!(
-            element(&compact, "rail-active-tool").label.as_deref(),
-            Some("Text")
-        );
-        assert_eq!(element(&compact, "expert-tool-rail").rect[2], 52.0);
-        assert!(element(&compact, "capture-canvas").rect[2] > 0.0);
-        assert!(element(&compact, "capture-canvas").rect[3] > 0.0);
-
-        let mut normal = live_document_state();
-        normal.set_workspace_mode(EditorWorkspaceMode::Standard);
-        normal.activate_tool(EditorTool::Pixelate);
-        let mut normal = runtime_at(normal, true, (1_600.0, 900.0), 1.0);
-        assert!(normal.find("expert-tool-rail").is_none());
-        normal.update(|state, _| state.set_workspace_mode(EditorWorkspaceMode::Expert));
-        normal.frame(0.0);
-        assert_eq!(
-            element(&normal, "rail-active-tool").label.as_deref(),
-            Some("Pixelate")
-        );
-
-        normal.update(|state, _| {
-            state.set_workspace_mode(EditorWorkspaceMode::Standard);
-            state.activate_tool(EditorTool::Redact);
-            state.set_workspace_mode(EditorWorkspaceMode::Expert);
-        });
-        normal.frame(0.0);
-        assert_eq!(
-            element(&normal, "rail-active-tool").label.as_deref(),
-            Some("Secure redaction")
-        );
-        assert_eq!(element(&normal, "expert-tool-rail").rect[2], 52.0);
-        assert!(element(&normal, "capture-canvas").rect[2] > 0.0);
+    fn expert_rail_keeps_all_tools_in_two_columns_when_resized() {
+        let mut state = live_document_state();
+        state.set_workspace_mode(EditorWorkspaceMode::Expert);
+        let mut runtime = runtime_at(state, true, (1_600.0, 900.0), 1.0);
+        let tools = [
+            ("rail-select", EditorTool::Select),
+            ("rail-pan", EditorTool::Pan),
+            ("rail-pen", EditorTool::Pen),
+            ("rail-highlighter", EditorTool::Highlighter),
+            ("rail-arrow", EditorTool::Arrow),
+            ("rail-line", EditorTool::Line),
+            ("rail-rectangle", EditorTool::Rectangle),
+            ("rail-rounded-rectangle", EditorTool::RoundedRectangle),
+            ("rail-ellipse", EditorTool::Ellipse),
+            ("rail-text", EditorTool::Text),
+            ("rail-blur", EditorTool::Blur),
+            ("rail-pixelate", EditorTool::Pixelate),
+            ("rail-redact", EditorTool::Redact),
+            ("rail-step", EditorTool::Step),
+            ("rail-crop", EditorTool::Crop),
+            ("rail-eraser", EditorTool::Eraser),
+        ];
+        for size in [(1_600.0, 900.0), (800.0, 560.0)] {
+            runtime.set_viewport(size, 1.0);
+            settle(&mut runtime);
+            let rail = element(&runtime, "expert-tool-rail").rect;
+            let left = element(&runtime, "rail-select").rect;
+            let right = element(&runtime, "rail-pan").rect;
+            assert!(left[0] > rail[0] && right[0] > left[0]);
+            assert_eq!(left[0] - rail[0], rail[0] + rail[2] - right[0] - right[2]);
+            for (key, tool) in tools {
+                let control = element(&runtime, key);
+                assert!(control.rect[0] == left[0] || control.rect[0] == right[0]);
+                assert_eq!(control.visible, control.rect, "{key} at {size:?}");
+                assert!(control.rect[1] + control.rect[3] <= rail[1] + rail[3]);
+                click(&mut runtime, key);
+                assert_eq!(runtime.state.active_editor_tool(), tool);
+                assert_checked(&runtime, key, Some("True"));
+            }
+            let sampler = element(&runtime, "rail-eyedropper");
+            assert_eq!(sampler.rect[0], right[0]);
+            assert_eq!(sampler.visible, sampler.rect);
+        }
     }
 
     #[test]
@@ -11221,8 +11384,12 @@ mod tests {
         state.set_inspector_collapsed(false);
         let mut runtime = runtime_at(state, true, (1_600.0, 900.0), 1.0);
         settle(&mut runtime);
-        assert_eq!(element(&runtime, "inspector-splitter").rect[2], 8.0);
-        assert_eq!(element(&runtime, "inspector-splitter-line").rect[2], 1.0);
+        assert_eq!(element(&runtime, "inspector-splitter").rect[2], PANEL_GAP);
+        assert_eq!(
+            element(&runtime, "inspector-splitter").fill,
+            Color::TRANSPARENT
+        );
+        assert!(runtime.find("inspector-splitter-line").is_none());
         assert!(element(&runtime, "inspector-splitter").focusable);
         let tree = runtime.accessibility_json().to_string();
         assert!(tree.contains("\"role\":\"splitter\""));
@@ -11277,10 +11444,10 @@ mod tests {
         runtime.frame(0.0);
         assert_eq!(runtime.state.inspector_width(), 328.0);
 
-        let mut high_dpi = live_document_state();
-        high_dpi.set_inspector_collapsed(false);
-        let high_dpi = runtime_at(high_dpi, true, (1_600.0, 900.0), 2.0);
-        assert_eq!(element(&high_dpi, "inspector-splitter-line").rect[2], 0.5);
+        runtime.set_viewport((1_000.0, 720.0), 2.0);
+        settle(&mut runtime);
+        assert!(runtime.find("inspector-splitter").is_none());
+        assert!(runtime.find("inspector-divider-line").is_none());
     }
 
     #[test]
@@ -11649,7 +11816,10 @@ mod tests {
                 invoker_key: "expert-toggle-inspector".to_owned(),
             })
         );
-        assert_eq!(element(&runtime, "expert-tool-rail").rect[2], 52.0);
+        assert_eq!(
+            element(&runtime, "expert-tool-rail").rect[2],
+            EXPERT_RAIL_WIDTH
+        );
         assert!(element(&runtime, "capture-canvas").rect[2] > 0.0);
         runtime.key(KeyEvent::from(Key::Escape));
         settle(&mut runtime);
@@ -11724,7 +11894,11 @@ mod tests {
                     .find("annotation-inspector")
                     .map(|_| element(&runtime, "annotation-inspector").rect);
                 {
-                    let invoker = "more-tools";
+                    let invoker = if mode == EditorWorkspaceMode::Standard {
+                        "more-tools"
+                    } else {
+                        "expert-export"
+                    };
                     click(&mut runtime, invoker);
                     assert!(runtime.find("editor-menu").is_some());
                     assert_eq!(element(&runtime, "capture-canvas").rect, canvas);
@@ -11753,13 +11927,17 @@ mod tests {
                         inspector
                     );
                 }
-                if mode == EditorWorkspaceMode::Standard && width >= 1_280.0 {
+                if mode == EditorWorkspaceMode::Standard {
                     for invoker in ["shapes-split-menu", "effects-split-menu"] {
                         click(&mut runtime, invoker);
                         assert!(runtime.find("editor-menu").is_some());
                         assert_eq!(element(&runtime, "capture-canvas").rect, canvas);
                         assert_eq!(
-                            Some(element(&runtime, "annotation-inspector").rect),
+                            runtime.find("annotation-inspector").map(|_| element(
+                                &runtime,
+                                "annotation-inspector"
+                            )
+                            .rect),
                             inspector
                         );
                         runtime.key(KeyEvent {
@@ -11811,16 +11989,22 @@ mod tests {
     #[test]
     fn toolbar_split_highlights_stay_inside_the_visible_border() {
         let mut runtime = runtime_at(State::default(), true, (1280.0, 800.0), 1.0);
+        let inset = 1.0;
         for group in ["shapes-split", "effects-split"] {
             let primary = format!("{group}-primary");
             let menu = format!("{group}-menu");
-            for inset in [1.0, 2.0] {
-                if inset == 2.0 {
+            for selected in [false, true] {
+                if selected {
                     click(&mut runtime, &primary);
                     settle(&mut runtime);
                 }
+                assert_checked(
+                    &runtime,
+                    &primary,
+                    Some(if selected { "True" } else { "False" }),
+                );
                 let [x, y, w, h] = element(&runtime, group).rect;
-                assert_eq!(h, 33.0);
+                assert_eq!([w, h], [58.0, 33.0]);
                 let [px, py, pw, ph] = element(&runtime, &primary).rect;
                 let [mx, my, mw, mh] = element(&runtime, &menu).rect;
                 assert_eq!([px, py, my], [x + inset, y + inset, y + inset]);
@@ -11931,14 +12115,14 @@ mod tests {
         assert!(element(&runtime, "shapes-split-menu").focused);
 
         click(&mut runtime, "shapes-split-menu");
-        runtime.set_viewport((1_000.0, 700.0), 1.0);
+        runtime.set_viewport((800.0, 560.0), 1.0);
+        settle(&mut runtime);
+        assert!(runtime.find("editor-menu").is_some());
+        assert!(element(&runtime, "menu-line").focused);
+        runtime.key(KeyEvent::from(Key::Escape));
         runtime.frame(0.0);
-        runtime.frame(0.0);
-        assert!(runtime.state.editor_overlay.is_none());
-        assert!(runtime.find("editor-menu").is_none());
+        assert!(element(&runtime, "shapes-split-menu").focused);
 
-        runtime.set_viewport((1_600.0, 900.0), 1.0);
-        runtime.frame(0.0);
         click(&mut runtime, "shapes-split-menu");
         runtime.key(KeyEvent {
             key: Key::Down,
@@ -11957,7 +12141,7 @@ mod tests {
     }
 
     #[test]
-    fn alt_down_opens_every_split_menu_from_either_keyboard_half() {
+    fn alt_down_opens_editor_menus_from_the_toolbar() {
         let alt_down = KeyEvent {
             key: Key::Down,
             mods: rune::Mods {
@@ -11998,7 +12182,7 @@ mod tests {
         expert.update(|state, _| state.set_workspace_mode(EditorWorkspaceMode::Expert));
         settle(&mut expert);
         {
-            let invoker = "more-tools";
+            let invoker = "expert-export";
             expert.update(|_, tx| tx.focus(invoker, true));
             expert.frame(0.0);
             expert.key(alt_down.clone());
@@ -12017,6 +12201,30 @@ mod tests {
             assert!(element(&expert, invoker).focused, "{invoker}");
         }
         settle(&mut expert);
+    }
+
+    #[test]
+    fn expert_toolbar_exports_png_and_jpeg_through_the_existing_editor_action() {
+        let state = State {
+            workspace_mode: EditorWorkspaceMode::Expert,
+            ..State::default()
+        };
+        let mut runtime = runtime_at(state, true, (800.0, 560.0), 1.0);
+        assert!(runtime.find("more-tools").is_none());
+        for (key, format) in [
+            ("export-png", runeshot_app::ImageFormat::Png),
+            ("export-jpeg", runeshot_app::ImageFormat::Jpeg),
+        ] {
+            click(&mut runtime, "expert-export");
+            assert!(element(&runtime, "export-png").focused);
+            click(&mut runtime, key);
+            assert_eq!(
+                runtime.state.take_editor_intent(),
+                Some(EditorIntent::Export(format))
+            );
+            assert!(runtime.find("editor-menu").is_none());
+            assert!(element(&runtime, "expert-export").focused);
+        }
     }
 
     #[test]
@@ -12082,6 +12290,10 @@ mod tests {
         assert_checked(&expert, "rail-pen", Some("True"));
         assert_checked(&expert, "expert-toggle-inspector", Some("True"));
         assert_checked(&expert, "fit-canvas", Some("False"));
+        assert_eq!(
+            element(&expert, "expert-toggle-inspector").fill,
+            Color::TRANSPARENT
+        );
         for key in [
             "expert-new-capture",
             "expert-undo",
@@ -12089,7 +12301,7 @@ mod tests {
             "expert-copy",
             "expert-save",
             "app-settings",
-            "more-tools",
+            "expert-export",
         ] {
             assert_checked(&expert, key, None);
         }
@@ -12101,6 +12313,13 @@ mod tests {
         assert_checked(&live, "zoom-in", None);
         click(&mut live, "fit-canvas");
         assert_checked(&live, "fit-canvas", Some("True"));
+        live.pointer_leave();
+        settle(&mut live);
+        for key in ["toggle-inspector", "fit-canvas"] {
+            let control = element(&live, key);
+            assert_eq!(control.fill, Color::TRANSPARENT, "{key}");
+            assert_eq!(control.border_color, Some(Color::TRANSPARENT), "{key}");
+        }
     }
 
     #[test]

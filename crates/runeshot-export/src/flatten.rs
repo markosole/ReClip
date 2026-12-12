@@ -17,7 +17,7 @@ mod target;
 pub use lettering::{TextBoxMetrics, measure_text, text_box_metrics};
 pub use target::{target_footprint, target_footprint_in};
 mod vector;
-pub use vector::{AnnotationPaths, annotation_paths, paint_stroke};
+pub use vector::{AnnotationPaths, AnnotationStroke, annotation_paths, paint_stroke};
 
 use runeshot_domain::{DocumentPoint, DocumentRect};
 use runeshot_editor::{

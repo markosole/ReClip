@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 100 100" role="img" aria-labelledby="title">
+  <title id="title">ReClip app icon</title>
+  <defs>
+    <linearGradient id="blue" x1="0" y1="0" x2="0.75" y2="1">
+      <stop stop-color="#0b7aff"/>
+      <stop offset="1" stop-color="#004bc7"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.06"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="98" height="98" rx="23" fill="url(#blue)"/>
+  <rect x="1.75" y="1.75" width="96.5" height="96.5" rx="22.25" fill="none" stroke="url(#edge)" stroke-width="1.5"/>
+  <g fill="#fff" transform="translate(9 9) scale(.82)">
+    <path d="M12 16h30v14H26v40h16v14H12z"/>
+    <path d="M58 16h30v68H58V70h16V30H58z"/>
+  </g>
+</svg>

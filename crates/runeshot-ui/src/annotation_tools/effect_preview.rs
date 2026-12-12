@@ -170,8 +170,7 @@ impl TransformPreview {
         crop: DocumentRect,
     ) -> Option<El> {
         let paths = self.vector.as_ref()?;
-        preview::vector_preview(canvas, paths, crop, Transform2D::IDENTITY)
-            .map(|el| el.key("transform-preview-vector"))
+        preview::vector_preview(canvas, paths, crop).map(|el| el.key("transform-preview-vector"))
     }
 }
 

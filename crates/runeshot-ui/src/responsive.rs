@@ -8,7 +8,8 @@ pub(crate) const MIN_CLIENT_HEIGHT: f32 = 560.0;
 pub(crate) const STANDARD_BAR_HEIGHT: f32 = 54.0;
 pub(crate) const EXPERT_BAR_HEIGHT: f32 = 52.0;
 pub(crate) const STATUS_BAR_HEIGHT: f32 = 34.0;
-pub(crate) const EXPERT_RAIL_WIDTH: f32 = 52.0;
+pub(crate) const EXPERT_RAIL_WIDTH: f32 = 78.0;
+pub(crate) const PANEL_GAP: f32 = 4.0;
 
 const FULL_WIDTH_MIN: f32 = 1_280.0;
 const DOCKED_WIDTH_MIN: f32 = 980.0;
@@ -56,7 +57,7 @@ impl ResponsiveLayout {
         }
     }
 
-    pub(crate) const fn canvas_padding(self) -> f32 {
+    pub(crate) const fn launcher_padding(self) -> f32 {
         if matches!(self.width_tier, WidthTier::Full)
             && matches!(self.height_tier, HeightTier::Normal)
         {
@@ -64,21 +65,6 @@ impl ResponsiveLayout {
         } else {
             8.0
         }
-    }
-
-    pub(crate) const fn gap(self) -> f32 {
-        if matches!(self.width_tier, WidthTier::Full)
-            && matches!(self.height_tier, HeightTier::Normal)
-        {
-            8.0
-        } else {
-            4.0
-        }
-    }
-
-    pub(crate) const fn inspector_compact(self) -> bool {
-        matches!(self.width_tier, WidthTier::Compact)
-            || matches!(self.height_tier, HeightTier::Compact)
     }
 
     pub(crate) fn docked_inspector_width(

@@ -1,6 +1,7 @@
 //! Document-space creation gestures for geometric annotations, crop and labels.
 use super::*;
 use crate::object_snap::GRID_SPACING;
+use crate::style_inspector::ColorRole;
 use crate::tokens::annotation_color as ink;
 use runeshot_app::DocumentViewState;
 use runeshot_editor::{
@@ -85,10 +86,25 @@ impl Options {
         stroke
     }
 
+    fn palette_alternate(&self, tool: EditorTool) -> Option<(ColorRole, Rgba)> {
+        if tool == EditorTool::Step {
+            Some((ColorRole::Number, self.text_color))
+        } else {
+            self.fill.map(|fill| (ColorRole::Fill, fill))
+        }
+    }
+
     fn set_stroke_width(&mut self, width: f64) {
         self.head_size = (self.head_size * width / self.width).clamp(1., MAX_ARROW_HEAD_SIZE);
         self.width = width;
     }
+}
+
+fn has_palette(tool: EditorTool) -> bool {
+    !matches!(
+        tool,
+        EditorTool::Crop | EditorTool::Pixelate | EditorTool::Blur
+    )
 }
 
 #[derive(Clone, Copy, Debug)]

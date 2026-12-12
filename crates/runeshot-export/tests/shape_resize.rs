@@ -58,7 +58,7 @@ fn corner_radius_rounds_each_requested_edge_of_a_thick_border() {
         let output = flatten_document(&source, document).unwrap().surface;
         for (x, y, painted) in [
             (26, 26, outer_square),
-            (46, 46, inner_round),
+            (45, 45, inner_round),
             (60, 60, false),
         ] {
             let at = point(f64::from(x) + 0.5, f64::from(y) + 0.5);
@@ -81,6 +81,30 @@ fn corner_radius_rounds_each_requested_edge_of_a_thick_border() {
             flatten_region_excluding(&source, document, tile, &BTreeSet::new()).unwrap()
                 == output.crop(tile).unwrap()
         );
+    }
+}
+
+#[test]
+fn both_rounded_edges_keep_the_stroke_thickness_through_the_corner() {
+    let mut style = stroke();
+    style.width = 36.0;
+    let shape = ShapeNode {
+        bounds: DocumentRect::from_xywh(25.0, 30.0, 165.0, 120.0).unwrap(),
+        style: FillStyle {
+            fill: None,
+            stroke: Some(style),
+            corner_radius: 55.0,
+            corner_radius_placement: CornerRadiusPlacement::Both,
+        },
+    };
+    let border = shape
+        .rounded_border(Transform2D::IDENTITY)
+        .unwrap()
+        .unwrap();
+    assert_eq!(border.outer.len(), border.inner.len());
+    for (outer, inner) in border.outer.iter().zip(&border.inner) {
+        let thickness = (outer.x() - inner.x()).hypot(outer.y() - inner.y());
+        assert!((thickness - 36.0).abs() < 1e-8, "thickness: {thickness}");
     }
 }
 

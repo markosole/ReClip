@@ -311,6 +311,17 @@ impl State {
         }
     }
 
+    pub(crate) fn annotation_palette_target(&self) -> Option<(DocumentId, Target, ColorRole)> {
+        let (document, style) = self.annotation_style_target()?;
+        let (tool, options) = self.annotation_options()?;
+        has_palette(tool).then(|| {
+            let role = options
+                .palette_alternate(tool)
+                .map_or(ColorRole::Primary, |(role, _)| role);
+            (document, style, role)
+        })
+    }
+
     pub(crate) fn selected_annotation_width_edit(
         &self,
         tool: EditorTool,

@@ -69,27 +69,41 @@ impl ShapeNode {
             .ok()
             .filter(|rect| !rect.is_empty());
         let radius = self.style.corner_radius;
-        let inner_radius = inner.map_or(0.0, |rect| radius.min(radius_limit(rect)));
+        let inside_only_radius = inner.map_or(0.0, |rect| radius.min(radius_limit(rect)));
         // Keep the hole inside the exterior when a thin border and a large outside radius
         // would otherwise let a square inner corner poke through the rounded outline.
         let gap_limit = x + y + (2.0 * x * y).sqrt();
-        let (outer_radius, inner_radius) = match self.style.corner_radius_placement {
-            CornerRadiusPlacement::Both => (
-                inner.map_or(radius.min(radius_limit(outer)), |_| inner_radius),
-                inner_radius,
-            ),
+        let (outer_radius, inner_radius, fill_radius) = match self.style.corner_radius_placement {
+            CornerRadiusPlacement::Both => {
+                // Offset the centerline corners along with their edges. Using the same radius
+                // on both contours moves their centers apart and thickens each diagonal.
+                let center = radius.min(radius_limit(self.bounds));
+                let inside = if center > x.max(y) {
+                    [center - x, center - y]
+                } else {
+                    [0.0; 2]
+                };
+                ([center + x, center + y], inside, center)
+            }
             CornerRadiusPlacement::Outside => {
                 let limit = inner.map_or(f64::INFINITY, |_| 2.0 * gap_limit);
-                (radius.min(radius_limit(outer)).min(limit), 0.0)
+                let outside = radius.min(radius_limit(outer)).min(limit);
+                (
+                    [outside; 2],
+                    [0.0; 2],
+                    (outside * 0.5).max(outside - gap_limit),
+                )
             }
-            CornerRadiusPlacement::Inside => (0.0, inner_radius),
+            CornerRadiusPlacement::Inside => {
+                ([0.0; 2], [inside_only_radius; 2], inside_only_radius * 0.5)
+            }
         };
-        let fill_radius = inner_radius
-            .midpoint(outer_radius)
-            .max(outer_radius - gap_limit)
-            .min(radius_limit(self.bounds));
         let scale = world.m11.hypot(world.m12) + world.m21.hypot(world.m22);
-        let extent = outer_radius.max(inner_radius) * scale;
+        let extent = outer_radius
+            .into_iter()
+            .chain(inner_radius)
+            .fold(0.0, f64::max)
+            * scale;
         let steps = (4_u32..=64)
             .find(|&n| extent * (1.0 - (FRAC_PI_2 / (2.0 * f64::from(n))).cos()) <= 0.03)
             .unwrap_or(64);
@@ -101,7 +115,7 @@ impl ShapeNode {
                 .transpose()?
                 .unwrap_or_default(),
             fill: if self.style.fill.is_some() {
-                outline(self.bounds, fill_radius)?
+                outline(self.bounds, [fill_radius.min(radius_limit(self.bounds)); 2])?
             } else {
                 Vec::new()
             },
@@ -125,24 +139,22 @@ fn radius_limit(rect: DocumentRect) -> f64 {
 
 fn rounded_outline(
     rect: DocumentRect,
-    radius: f64,
+    [rx, ry]: [f64; 2],
     world: Transform2D,
     steps: u32,
 ) -> Result<Vec<DocumentPoint>, DocumentError> {
     let centers = [
-        (rect.right() - radius, rect.top() + radius),
-        (rect.right() - radius, rect.bottom() - radius),
-        (rect.left() + radius, rect.bottom() - radius),
-        (rect.left() + radius, rect.top() + radius),
+        (rect.right() - rx, rect.top() + ry),
+        (rect.right() - rx, rect.bottom() - ry),
+        (rect.left() + rx, rect.bottom() - ry),
+        (rect.left() + rx, rect.top() + ry),
     ];
     let mut outline = Vec::with_capacity(4 * (steps as usize + 1));
     for (quarter, (cx, cy)) in (0_u32..).zip(centers) {
         for i in 0..=steps {
             let angle = FRAC_PI_2 * (f64::from(quarter) - 1.0 + f64::from(i) / f64::from(steps));
             let (sin, cos) = angle.sin_cos();
-            outline.push(
-                world.apply_checked(DocumentPoint::new(cx + radius * cos, cy + radius * sin)?)?,
-            );
+            outline.push(world.apply_checked(DocumentPoint::new(cx + rx * cos, cy + ry * sin)?)?);
         }
     }
     Ok(outline)

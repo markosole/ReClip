@@ -6,7 +6,8 @@ param(
     [string] $TimestampUrl,
     [string] $Version,
     [string] $Executable,
-    [string] $OutputDirectory
+    [string] $OutputDirectory,
+    [switch] $RevealInExplorer
 )
 
 $ErrorActionPreference = 'Stop'
@@ -185,6 +186,11 @@ try {
         $publicCert = Join-Path $stageParent "ReClip-Development-$($certificate.Thumbprint).cer"
         Export-Certificate -Cert $certificate -FilePath $publicCert -Force | Out-Null
         Write-Host "Development public certificate: $publicCert"
+        $trustedSigner = Join-Path 'Cert:\LocalMachine\TrustedPeople' $certificate.Thumbprint
+        if (!(Test-Path -LiteralPath $trustedSigner)) {
+            Write-Warning 'The development signer is missing from Local Computer > Trusted People. To trust it for MSIX installation, run this command as administrator on the test PC.'
+            Write-Host ('certutil.exe -addstore TrustedPeople "{0}"' -f $publicCert)
+        }
     }
 }
 finally {
@@ -197,4 +203,8 @@ finally {
             Remove-Item -LiteralPath $resolved -Recurse
         }
     }
+}
+
+if ($RevealInExplorer) {
+    Invoke-Item -LiteralPath $stageParent
 }

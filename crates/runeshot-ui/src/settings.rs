@@ -15,7 +15,8 @@ use runeshot_domain::DocumentId;
 use super::style_inspector::{SliderEdit, SliderSpec, value_slider};
 use super::{
     Color, Cursor, EditorWorkspaceMode, El, Icon, Key, KeyEvent, Palette, PreferenceChange,
-    ScrollSpec, State, TextStyle, ThemePreference, Tx, col, el, icon, row, scaled_text, text,
+    ScrollSpec, State, TextStyle, ThemePreference, Tx, UiIntent, col, el, icon, row, scaled_text,
+    text,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,6 +33,10 @@ pub struct MicrophoneOption {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SettingsIntent {
+    SaveCaptureShortcut {
+        document_id: Option<DocumentId>,
+        shortcut: String,
+    },
     ListMicrophones {
         document_id: Option<DocumentId>,
     },
@@ -75,6 +80,9 @@ struct SettingsLayout<'a> {
 
 impl SettingsLayout<'_> {
     fn section(self, title: &str, glyph: Icon, rows: impl IntoIterator<Item = El>) -> El {
+        const CARD_RADIUS: f32 = 12.0;
+        const BORDER_WIDTH: f32 = 1.0;
+
         col()
             .w_full()
             .gap(8.0)
@@ -96,12 +104,16 @@ impl SettingsLayout<'_> {
             .child(
                 col()
                     .w_full()
-                    .gap(1.0)
-                    .padding(1.0)
-                    .radius(12.0)
+                    .padding(BORDER_WIDTH)
+                    .radius(CARD_RADIUS)
                     .fill(self.palette.border)
-                    .clip_rounded(12.0)
-                    .children(rows),
+                    .child(
+                        col()
+                            .w_full()
+                            .gap(BORDER_WIDTH)
+                            .clip_rounded(CARD_RADIUS - BORDER_WIDTH)
+                            .children(rows),
+                    ),
             )
     }
 
@@ -580,6 +592,7 @@ fn sidebar(layout: SettingsLayout<'_>, current: SettingsPage, width: f32, compac
                             if state.settings_page != page {
                                 state.settings_palette_editor = None;
                                 state.settings_smoothing_preview = None;
+                                state.clear_shortcut_recording();
                                 state.settings_page = page;
                                 tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
                             }
@@ -649,6 +662,11 @@ fn info(palette: &Palette, compact: bool) -> El {
 
 pub(super) fn key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
+        if state.settings_shortcut_recording || state.settings_shortcut_draft.is_some() {
+            state.clear_shortcut_recording();
+            tx.focus("settings-capture-shortcut", true);
+            return true;
+        }
         if state.settings_palette_editor.is_some() {
             state.cancel_palette_edit(tx);
             return true;
@@ -658,6 +676,138 @@ pub(super) fn key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     } else {
         false
     }
+}
+
+impl State {
+    pub(super) fn clear_shortcut_recording(&mut self) {
+        self.settings_shortcut_recording = false;
+        self.settings_shortcut_draft = None;
+    }
+
+    fn record_capture_shortcut(&mut self, event: &rune::PhysicalInput, tx: &mut Tx) -> bool {
+        use rune::PhysicalKeyCode as Code;
+        if !self.settings_shortcut_recording {
+            return false;
+        }
+        let rune::PhysicalInput::Key {
+            key,
+            mods,
+            pressed,
+            repeat,
+        } = *event
+        else {
+            return false;
+        };
+        if !pressed
+            || repeat
+            || matches!(
+                key,
+                Code::ShiftLeft
+                    | Code::ShiftRight
+                    | Code::ControlLeft
+                    | Code::ControlRight
+                    | Code::AltLeft
+                    | Code::AltRight
+                    | Code::SuperLeft
+                    | Code::SuperRight
+                    | Code::Fn
+                    | Code::FnLock
+            )
+        {
+            return true;
+        }
+        let modified = mods.ctrl || mods.alt || mods.cmd || mods.logo;
+        if !modified && key == Code::Tab {
+            return false;
+        }
+        if !modified && key == Code::Escape {
+            self.clear_shortcut_recording();
+            self.settings_status = None;
+            return true;
+        }
+        match rune::Shortcut::from_physical_key(key, mods) {
+            Ok(shortcut) if shortcut.require_modifier().is_ok() => {
+                self.settings_shortcut_draft = Some(shortcut);
+                self.settings_shortcut_recording = false;
+                self.settings_status = None;
+                tx.focus("settings-capture-shortcut-save", true);
+            }
+            Ok(_) => self.settings_status = Some("Use Ctrl, Alt, or the Windows key with another key, or press a function key or Print Screen.".to_owned()),
+            Err(_) => self.settings_status = Some("Choose a different key for the capture shortcut.".to_owned()),
+        }
+        true
+    }
+
+    fn save_capture_shortcut(&mut self, tx: &mut Tx) {
+        let Some(shortcut) = self.settings_shortcut_draft.take() else {
+            return;
+        };
+        let shortcut = shortcut.to_string();
+        self.settings_status = None;
+        tx.focus("settings-capture-shortcut", true);
+        if self.intent_sender.is_some() {
+            self.send_intent(UiIntent::Settings(SettingsIntent::SaveCaptureShortcut {
+                document_id: self.document_id,
+                shortcut,
+            }));
+        } else {
+            self.change_app_setting(PreferenceChange::SetCaptureShortcut(shortcut));
+        }
+    }
+}
+
+fn capture_shortcut(ui: SettingsLayout, state: &State, saved: &str) -> El {
+    let saved = saved.parse::<rune::Shortcut>().ok();
+    let label = if state.settings_shortcut_recording {
+        "Press a shortcut…".to_owned()
+    } else {
+        state
+            .settings_shortcut_draft
+            .as_ref()
+            .or(saved.as_ref())
+            .map_or_else(
+                || "Record shortcut".to_owned(),
+                |shortcut| shortcut.keycaps().join("+"),
+            )
+    };
+    col()
+        .gap(6.0)
+        .child(
+            ui.control("settings-capture-shortcut", "Record capture shortcut")
+                .child(
+                    text(label)
+                        .font(ui.palette.title())
+                        .color(ui.palette.control_text),
+                )
+                .on_press_tx(|state: &mut State, tx| {
+                    state.settings_shortcut_draft = None;
+                    state.settings_shortcut_recording = true;
+                    state.settings_status = None;
+                    tx.focus("settings-capture-shortcut", true);
+                })
+                .on_physical_input(State::record_capture_shortcut),
+        )
+        .children(
+            (state.settings_shortcut_recording || state.settings_shortcut_draft.is_some()).then(
+                || {
+                    row()
+                        .gap(6.0)
+                        .child(
+                            action_button(ui.palette, "settings-capture-shortcut-save", "Save")
+                                .disabled(state.settings_shortcut_draft.is_none())
+                                .on_press_tx(State::save_capture_shortcut),
+                        )
+                        .child(
+                            action_button(ui.palette, "settings-capture-shortcut-cancel", "Cancel")
+                                .on_press_tx(|state: &mut State, tx| {
+                                    state.clear_shortcut_recording();
+                                    state.settings_status = None;
+                                    tx.focus("settings-capture-shortcut", true);
+                                }),
+                        )
+                },
+            ),
+        )
 }
 
 fn screenshots(ui: SettingsLayout, state: &State) -> El {
@@ -917,10 +1067,8 @@ fn defaults(ui: SettingsLayout, state: &State) -> El {
             ),
             ui.setting(
                 "New capture shortcut",
-                None,
-                text("Ctrl+Alt+S")
-                    .font(ui.palette.title())
-                    .color(ui.palette.muted),
+                Some("Select the shortcut, press a new key combination, then Save."),
+                capture_shortcut(ui, state, &preferences.shortcut),
             ),
         ],
     )

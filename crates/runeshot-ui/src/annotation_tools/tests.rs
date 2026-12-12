@@ -131,6 +131,30 @@ fn changing_arrow_stroke_width_scales_the_head_in_both_directions() {
 }
 
 #[test]
+fn diagonal_line_and_arrow_preview_use_stroke_segments_at_fractional_zoom() {
+    use rune::shape::Op;
+    for (tool, fill_count) in [(EditorTool::Line, 0), (EditorTool::Arrow, 1)] {
+        let mut d = draft(tool);
+        d.start = point(14.25, 16.25);
+        d.end = point(112.75, 114.75);
+        d.options.set_stroke_width(10.0);
+        let node = d.node(area()).unwrap();
+        let paths = runeshot_export::annotation_paths(&node).unwrap().unwrap();
+        let preview = preview::annotation_shape(&paths, |p| p.map(|v| v * 0.71), 0.71);
+        let Op::Stroke {
+            points, width, cap, ..
+        } = &preview.ops[0]
+        else {
+            panic!("expected an analytic stroke for the diagonal shaft");
+        };
+        assert_eq!(points.len(), 2);
+        assert!((width - 7.1).abs() < 1e-5);
+        assert_eq!(*cap, rune::LineCap::Round);
+        assert_eq!(preview.ops.len(), 1 + fill_count);
+    }
+}
+
+#[test]
 fn vector_release_stays_visible_until_current_pixels_and_tracks_pending_undo_redo() {
     let base = PixelSurface::new(200, 120, PixelFormat::Rgba8, Rgba8::TRANSPARENT).unwrap();
     let pixels = Pixels::new();

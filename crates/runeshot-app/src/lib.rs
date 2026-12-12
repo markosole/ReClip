@@ -44,9 +44,10 @@ pub use ports::{
 };
 pub use preferences::{
     AppearancePreferences, CaptureMediaPreference, CapturePreferences, CaptureTargetPreference,
-    DecodedPreferences, DrawingToolBehavior, EditorPreferences, EditorWorkspaceMode,
-    ImageCompression, ImageFormat, MAX_PEN_SWATCH_NAME_CHARS, MAX_PEN_SWATCHES, PenPreferences,
-    PenSwatch, PreferenceChange, PreferencesDecodeError, RecordingCodec, RecordingEncoder,
-    RecordingFrameRate, RecordingPreferences, RecordingQuality, ScreenshotPreferences,
-    SnapPreferences, ThemePreference, USER_PREFERENCES_SCHEMA_VERSION, UserPreferences,
+    DEFAULT_CAPTURE_SHORTCUT, DecodedPreferences, DrawingToolBehavior, EditorPreferences,
+    EditorWorkspaceMode, ImageCompression, ImageFormat, MAX_PEN_SWATCH_NAME_CHARS,
+    MAX_PEN_SWATCHES, PenPreferences, PenSwatch, PreferenceChange, PreferencesDecodeError,
+    RecordingCodec, RecordingEncoder, RecordingFrameRate, RecordingPreferences, RecordingQuality,
+    ScreenshotPreferences, SnapPreferences, ThemePreference, USER_PREFERENCES_SCHEMA_VERSION,
+    UserPreferences,
 };

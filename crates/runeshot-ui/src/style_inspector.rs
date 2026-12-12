@@ -227,6 +227,47 @@ impl State {
             _ => self.brush_target() == Some((doc, target)),
         }
     }
+
+    fn palette_color_target(
+        &self,
+        document: DocumentId,
+        style: Target,
+        alternate: ColorRole,
+    ) -> ColorTarget {
+        let role = if self.brush_inspector.palette_role == Some((document, style, alternate)) {
+            alternate
+        } else {
+            ColorRole::Primary
+        };
+        ColorTarget {
+            document,
+            style,
+            role,
+        }
+    }
+
+    pub(super) fn current_palette_color_target(&self) -> Option<ColorTarget> {
+        if let Some((document, style)) = self.brush_target() {
+            if matches!(style, Target::Multiple(_)) {
+                let runtime = self.document_runtime()?;
+                let all_have_strokes = runtime.view().selected_nodes().iter().all(|id| {
+                    runtime
+                        .editor()
+                        .document()
+                        .node(*id)
+                        .and_then(stroke)
+                        .is_some()
+                });
+                if !all_have_strokes {
+                    return None;
+                }
+            }
+            return Some(self.palette_color_target(document, style, ColorRole::Primary));
+        }
+        let (document, style, alternate) = self.annotation_palette_target()?;
+        Some(self.palette_color_target(document, style, alternate))
+    }
+
     fn brush_target(&self) -> Option<(DocumentId, Target)> {
         let runtime = self.document_runtime.as_ref()?;
         let target = match self.active_editor_tool() {
@@ -294,7 +335,7 @@ impl State {
             Target::Annotation(_, Some(_)) | Target::Selection(_) | Target::Multiple(_)
         ) {
             if let Some((command, label)) = self.selected_style_edit(target, change) {
-                self.commit_annotation(command, label);
+                self.commit_selected_style(command, label, change);
             }
             return;
         }
@@ -322,6 +363,19 @@ impl State {
             .expect("validated live target")
             .view_mut()
             .set_brush(target == Target::Highlighter, (style, opacity));
+    }
+
+    fn commit_selected_style(
+        &mut self,
+        command: EditCommand,
+        label: &'static str,
+        change: Change,
+    ) -> bool {
+        let committed = self.commit_annotation(command, label);
+        if committed && let Change::Width(width) = change {
+            self.change_app_setting(PreferenceChange::SetPenWidth(width as u8));
+        }
+        committed
     }
 
     fn selected_style_edit(
@@ -439,7 +493,7 @@ impl State {
             self.brush_inspector.slider = Some(draft);
         } else if let Some((command, label)) = command {
             self.brush_inspector.error = None;
-            if self.commit_annotation(command, label)
+            if self.commit_selected_style(command, label, change)
                 && let Some(runtime) = self.document_runtime()
                 && let Some(preview) = draft.preview
             {
@@ -765,17 +819,13 @@ pub(super) fn annotation_palette_controls(
     alternate: Option<(ColorRole, Rgba)>,
     badge: Option<El>,
 ) -> El {
-    let mut target = ColorTarget {
+    let target = s.palette_color_target(
         document,
         style,
-        role: ColorRole::Primary,
-    };
+        alternate.map_or(ColorRole::Primary, |(role, _)| role),
+    );
     let (color, heading) = if let Some((other_role, other_color)) = alternate {
-        let alternate_selected =
-            s.brush_inspector.palette_role == Some((document, style, other_role));
-        if alternate_selected {
-            target.role = other_role;
-        }
+        let alternate_selected = target.role == other_role;
         let (primary_label, alternate_label) = match other_role {
             ColorRole::Fill => ("Stroke color", "Fill color"),
             _ => ("Badge color", "Number color"),
@@ -852,7 +902,8 @@ pub(super) fn inspector_icon_button(
     selected: bool,
 ) -> El {
     let label = label.into();
-    el().key(key)
+    row()
+        .key(key)
         .role("button")
         .label(label.clone())
         .help(label)

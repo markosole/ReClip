@@ -63,18 +63,17 @@ pub(super) fn vector_preview(
     canvas: &CanvasTransform,
     paths: &AnnotationPaths,
     crop: DocumentRect,
-    world: runeshot_editor::Transform2D,
 ) -> Option<El> {
     let (x, y, w, h) = frame(canvas, crop.intersection(canvas.viewport_document_rect())?);
     let map = |p: [f32; 2]| {
-        let v = canvas.document_to_viewport(world.apply(point(f64::from(p[0]), f64::from(p[1]))));
+        let v = canvas.document_to_viewport(point(f64::from(p[0]), f64::from(p[1])));
         [
             ui_scalar(v.x() - canvas.viewport().left()) - x,
             ui_scalar(v.y() - canvas.viewport().top()) - y,
         ]
     };
     Some(
-        rune::canvas(annotation_shape(paths, map))
+        rune::canvas(annotation_shape(paths, map, ui_scalar(canvas.dip_scale())))
             .absolute(x, y)
             .size(w, h)
             .clip_rounded(0.)
@@ -87,26 +86,59 @@ pub(super) fn vector_preview(
 pub(super) fn annotation_shape(
     paths: &AnnotationPaths,
     map: impl Fn([f32; 2]) -> [f32; 2],
+    scale: f32,
 ) -> rune::Shape {
-    paths
-        .layers
-        .iter()
-        .fold(rune::Shape::new(), |shape, (path, color)| {
-            let outline = path
-                .segments()
-                .fold(rune::Path::new(), |path, segment| match segment {
-                    AnnotationPathSegment::MoveTo(p) => path.move_to(map([p.x, p.y])),
-                    AnnotationPathSegment::LineTo(p) => path.line_to(map([p.x, p.y])),
-                    AnnotationPathSegment::QuadTo(a, b) => {
-                        path.quad_to(map([a.x, a.y]), map([b.x, b.y]))
-                    }
-                    AnnotationPathSegment::CubicTo(a, b, c) => {
-                        path.cubic_to(map([a.x, a.y]), map([b.x, b.y]), map([c.x, c.y]))
-                    }
-                    AnnotationPathSegment::Close => path.close(),
-                });
-            shape.fill_path(&outline, ink(*color))
-        })
+    let mut shape = rune::Shape::new();
+    if let Some(stroke) = &paths.stroke {
+        // The segment primitive covers a straight shaft analytically. A triangulated
+        // outline can produce nearly collinear triangles on long diagonals.
+        let dx = stroke.end.x() - stroke.start.x();
+        let dy = stroke.end.y() - stroke.start.y();
+        let length = dx.hypot(dy);
+        let at = |distance: f64| {
+            map([
+                ui_scalar(stroke.start.x() + dx * (distance / length)),
+                ui_scalar(stroke.start.y() + dy * (distance / length)),
+            ])
+        };
+        let style = &stroke.style;
+        let round = style.cap == LineCap::Round || style.pattern == StrokePattern::Dot;
+        let cap = if round {
+            rune::LineCap::Round
+        } else {
+            rune::LineCap::Butt
+        };
+        let extension = if style.cap == LineCap::Square && !round {
+            style.width * 0.5
+        } else {
+            0.0
+        };
+        for (start, end) in style.pattern.painted_spans(style.width, 0.0, length) {
+            shape = shape.line(
+                at(start - extension),
+                at(end + extension),
+                ui_scalar(style.width) * scale,
+                cap,
+                ink(style.color),
+            );
+        }
+    }
+    paths.layers.iter().fold(shape, |shape, (path, color)| {
+        let outline = path
+            .segments()
+            .fold(rune::Path::new(), |path, segment| match segment {
+                AnnotationPathSegment::MoveTo(p) => path.move_to(map([p.x, p.y])),
+                AnnotationPathSegment::LineTo(p) => path.line_to(map([p.x, p.y])),
+                AnnotationPathSegment::QuadTo(a, b) => {
+                    path.quad_to(map([a.x, a.y]), map([b.x, b.y]))
+                }
+                AnnotationPathSegment::CubicTo(a, b, c) => {
+                    path.cubic_to(map([a.x, a.y]), map([b.x, b.y]), map([c.x, c.y]))
+                }
+                AnnotationPathSegment::Close => path.close(),
+            });
+        shape.fill_path(&outline, ink(*color))
+    })
 }
 
 fn outline_frame(canvas: &CanvasTransform, r: DocumentRect, color: Color) -> El {
@@ -261,13 +293,8 @@ impl State {
         Some(
             overlay
                 .children(committed.iter().filter_map(|(revision, paths)| {
-                    vector_preview(
-                        canvas,
-                        paths,
-                        runtime.canvas_bounds(),
-                        runeshot_editor::Transform2D::IDENTITY,
-                    )
-                    .map(|node| node.key(format!("annotation-pending-{}", revision.get())))
+                    vector_preview(canvas, paths, runtime.canvas_bounds())
+                        .map(|node| node.key(format!("annotation-pending-{}", revision.get())))
                 }))
                 .children(draft),
         )
@@ -495,7 +522,7 @@ impl State {
                 area
             };
             let paths = annotation_paths(&d.node(area)?).ok()??;
-            return vector_preview(canvas, &paths, area, runeshot_editor::Transform2D::IDENTITY)
+            return vector_preview(canvas, &paths, area)
                 .map(|preview| preview.key("annotation-draft"));
         }
 

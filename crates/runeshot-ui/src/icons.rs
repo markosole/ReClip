@@ -1,16 +1,6 @@
-//! Project-owned code-native icons for the `ReClip` shell.
+//! Project-owned SVG icons for the `ReClip` shell.
 
-#![allow(clippy::many_single_char_names, clippy::too_many_lines)]
-
-use rune::{Color, El, LineCap, Path, Shape, canvas};
-
-const STROKE: f32 = 1.75;
-const RECORDING_RED: Color = Color {
-    r: 0.847_058_83,
-    g: 0.270_588_25,
-    b: 0.243_137_26,
-    a: 1.0,
-};
+use rune::{Color, El};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Icon {
@@ -51,6 +41,9 @@ pub enum Icon {
     Redact,
     Step,
     Crop,
+    RotateLeft,
+    RotateRight,
+    AspectRatio,
     Eraser,
     Undo,
     Redo,
@@ -132,6 +125,9 @@ impl Icon {
             Self::Redact => "Secure redaction",
             Self::Step => "Numbered step",
             Self::Crop => "Crop",
+            Self::RotateLeft => "Rotate left",
+            Self::RotateRight => "Rotate right",
+            Self::AspectRatio => "Aspect ratio",
             Self::Eraser => "Eraser",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
@@ -175,660 +171,363 @@ impl Icon {
     }
 }
 
+const ICON_SIZE: f32 = 20.0;
+
 pub fn icon(kind: Icon, color: Color) -> El {
-    let element = match artwork(kind, color) {
-        Artwork::Shape(shape) => canvas(shape),
-        Artwork::Svg(svg) => rune::icon(svg, 20.0).color(color),
+    rune::icon(artwork(kind), ICON_SIZE)
+        .color(color)
+        .size(ICON_SIZE, ICON_SIZE)
+        .a11y_hidden()
+}
+
+macro_rules! svg_icon {
+    ($name:literal, $body:expr) => {
+        &rune::Icon {
+            name: concat!("runeshot-", $name),
+            view: ICON_SIZE,
+            body: $body,
+        }
     };
-    element.size(20.0, 20.0).a11y_hidden()
 }
 
-fn base() -> Shape {
-    Shape::new().view_box(20.0, 20.0)
-}
-fn line(s: Shape, points: &[[f32; 2]], color: Color) -> Shape {
-    s.stroke_with(points.to_vec(), false, STROKE, LineCap::Round, color)
-}
-fn ring(cx: f32, cy: f32, r: f32) -> Path {
-    let k = r * 0.552_284_8;
-    Path::new()
-        .move_to([cx + r, cy])
-        .cubic_to([cx + r, cy + k], [cx + k, cy + r], [cx, cy + r])
-        .cubic_to([cx - k, cy + r], [cx - r, cy + k], [cx - r, cy])
-        .cubic_to([cx - r, cy - k], [cx - k, cy - r], [cx, cy - r])
-        .cubic_to([cx + k, cy - r], [cx + r, cy - k], [cx + r, cy])
-        .close()
-}
-
-/// Filled screenshot/photo mark adapted from the supplied `screenshot-icon.svg` source.
-fn photo_path() -> Path {
-    Path::new()
-        .move_to([74.01, 0.0])
-        .line_to([74.01, 11.98])
-        .line_to([19.13, 11.98])
-        .cubic_to([15.20, 11.99], [11.99, 15.20], [11.98, 19.13])
-        .line_to([11.98, 36.87])
-        .line_to([0.0, 36.87])
-        .line_to([0.0, 19.13])
-        .cubic_to([0.0, 18.06], [0.09, 17.04], [0.26, 15.99])
-        .cubic_to([1.17, 10.62], [4.25, 5.99], [8.82, 3.03])
-        .cubic_to([11.95, 1.03], [15.42, 0.02], [19.13, 0.0])
-        .line_to([74.01, 0.0])
-        .close()
-        .move_to([106.86, 101.52])
-        .line_to([106.86, 117.52])
-        .line_to([94.87, 117.52])
-        .line_to([94.87, 101.52])
-        .line_to([79.60, 101.52])
-        .line_to([79.60, 89.53])
-        .line_to([94.87, 89.53])
-        .line_to([94.87, 69.72])
-        .line_to([106.85, 69.72])
-        .line_to([106.85, 89.53])
-        .line_to([122.88, 89.53])
-        .line_to([122.88, 101.51])
-        .line_to([106.86, 101.51])
-        .line_to([106.86, 101.52])
-        .close()
-        .move_to([0.0, 48.85])
-        .line_to([11.98, 48.85])
-        .line_to([11.98, 82.38])
-        .cubic_to([11.99, 85.07], [13.50, 87.50], [15.88, 88.74])
-        .line_to([10.40, 99.40])
-        .cubic_to([6.43, 97.34], [3.34, 94.04], [1.56, 89.94])
-        .cubic_to([0.52, 87.51], [0.01, 85.02], [0.0, 82.39])
-        .line_to([0.0, 48.85])
-        .close()
-        .move_to([24.89, 101.52])
-        .line_to([24.89, 89.53])
-        .line_to([67.62, 89.53])
-        .line_to([67.62, 101.51])
-        .line_to([24.89, 101.51])
-        .line_to([24.89, 101.52])
-        .close()
-        .move_to([106.85, 57.74])
-        .line_to([94.87, 57.74])
-        .line_to([94.87, 19.13])
-        .cubic_to([94.86, 15.20], [91.65, 11.99], [87.72, 11.98])
-        .line_to([85.99, 11.98])
-        .line_to([85.99, 0.0])
-        .line_to([87.72, 0.0])
-        .cubic_to([88.79, 0.0], [89.81, 0.09], [90.86, 0.26])
-        .cubic_to([96.23, 1.17], [100.86, 4.25], [103.82, 8.82])
-        .cubic_to([105.82, 11.95], [106.83, 15.42], [106.85, 19.13])
-        .line_to([106.85, 57.74])
-        .close()
-}
-fn rect(s: Shape, x: f32, y: f32, w: f32, h: f32, color: Color) -> Shape {
-    s.stroke_with(
-        vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
-        true,
-        STROKE,
-        LineCap::Round,
-        color,
-    )
-}
-
-enum Artwork {
-    Shape(Shape),
-    Svg(&'static rune::Icon),
-}
-
-fn artwork(kind: Icon, color: Color) -> Artwork {
-    let s = base();
-    Artwork::Shape(match kind {
-        Icon::Capture => rect(s, 3.0, 6.0, 14.0, 10.0, color).stroke_path(
-            &ring(10.0, 11.0, 3.0),
-            STROKE,
-            LineCap::Round,
-            color,
-        ),
-        Icon::PauseRecording => s
-            .line([7.0, 4.0], [7.0, 16.0], 3.0, LineCap::Round, color)
-            .line([13.0, 4.0], [13.0, 16.0], 3.0, LineCap::Round, color),
-        Icon::ResumeRecording => s.fill_path(
-            &Path::new()
-                .move_to([6.0, 3.0])
-                .line_to([17.0, 10.0])
-                .line_to([6.0, 17.0])
-                .close(),
-            color,
-        ),
-        Icon::StopRecording => rect(s, 5.0, 5.0, 10.0, 10.0, color),
-        Icon::Microphone | Icon::MicrophoneMuted => {
-            let s = s
-                .line([10.0, 5.5], [10.0, 10.0], 5.0, LineCap::Round, color)
-                .stroke_path(
-                    &Path::new().move_to([4.6, 9.5]).cubic_to(
-                        [4.6, 17.0],
-                        [15.4, 17.0],
-                        [15.4, 9.5],
-                    ),
-                    STROKE,
-                    LineCap::Round,
-                    color,
-                )
-                .line([10.0, 15.5], [10.0, 18.0], STROKE, LineCap::Round, color);
-            if kind == Icon::MicrophoneMuted {
-                s.line([3.0, 3.0], [17.0, 17.0], STROKE, LineCap::Round, color)
-            } else {
-                s
-            }
-        }
-        Icon::SystemSound | Icon::SystemSoundMuted => {
-            let s = s.fill_path(
-                &Path::new()
-                    .move_to([2.0, 7.0])
-                    .line_to([5.5, 7.0])
-                    .line_to([10.0, 3.0])
-                    .line_to([10.0, 17.0])
-                    .line_to([5.5, 13.0])
-                    .line_to([2.0, 13.0])
-                    .close(),
-                color,
-            );
-            if kind == Icon::SystemSoundMuted {
-                s.line([13.0, 8.0], [18.0, 13.0], STROKE, LineCap::Round, color)
-                    .line([18.0, 8.0], [13.0, 13.0], STROKE, LineCap::Round, color)
-            } else {
-                s.stroke_path(
-                    &Path::new()
-                        .move_to([13.0, 6.5])
-                        .quad_to([16.5, 10.0], [13.0, 13.5])
-                        .move_to([15.6, 4.0])
-                        .quad_to([21.0, 10.0], [15.6, 16.0]),
-                    STROKE,
-                    LineCap::Round,
-                    color,
-                )
-            }
-        }
-        Icon::Photo => Shape::new()
-            .view_box(122.88, 117.52)
-            .fill_path(&photo_path(), color),
-        Icon::ScreenRec => s
-            .stroke(vec![[6.0, 1.0], [1.0, 1.0], [1.0, 6.0]], STROKE, color)
-            .stroke(vec![[14.0, 1.0], [19.0, 1.0], [19.0, 6.0]], STROKE, color)
-            .stroke(vec![[1.0, 14.0], [1.0, 19.0], [6.0, 19.0]], STROKE, color)
-            .stroke(
-                vec![[14.0, 19.0], [19.0, 19.0], [19.0, 14.0]],
-                STROKE,
-                color,
+// Rune's SVG renderer covers each stroked contour as a whole, including its curves and joins.
+macro_rules! outline {
+    ($name:literal, $path:literal $(, $detail:literal)*) => {
+        svg_icon!(
+            $name,
+            concat!(
+                r#"<g fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d=""#,
+                $path,
+                r#""/>"#,
+                $($detail,)*
+                "</g>"
             )
-            .stroke_path(&ring(10.0, 7.2, 3.2), 2.0, LineCap::Round, RECORDING_RED)
-            .stroke(
-                vec![
-                    [4.6, 15.9],
-                    [4.6, 13.0],
-                    [5.9, 13.0],
-                    [6.4, 13.6],
-                    [5.9, 14.2],
-                    [4.6, 14.2],
-                ],
-                0.68,
-                color,
-            )
-            .line([5.7, 14.2], [6.6, 15.9], 0.68, LineCap::Round, color)
-            .stroke(
-                vec![[10.2, 13.0], [8.2, 13.0], [8.2, 15.9], [10.2, 15.9]],
-                0.68,
-                color,
-            )
-            .line([8.2, 14.4], [9.9, 14.4], 0.68, LineCap::Round, color)
-            .stroke(
-                vec![
-                    [15.4, 13.3],
-                    [14.5, 12.9],
-                    [13.4, 13.3],
-                    [13.1, 14.4],
-                    [13.4, 15.6],
-                    [14.5, 16.0],
-                    [15.4, 15.6],
-                ],
-                0.68,
-                color,
-            ),
-        Icon::Video => rect(s, 3.0, 5.0, 11.0, 10.0, color).stroke_with(
-            vec![[14.0, 8.0], [17.0, 6.5], [17.0, 13.5], [14.0, 12.0]],
-            false,
-            STROKE,
-            LineCap::Round,
-            color,
-        ),
-        Icon::Region => s
-            .stroke(vec![[8.0, 3.0], [3.0, 3.0], [3.0, 8.0]], STROKE, color)
-            .stroke(vec![[12.0, 3.0], [17.0, 3.0], [17.0, 8.0]], STROKE, color)
-            .stroke(vec![[3.0, 12.0], [3.0, 17.0], [8.0, 17.0]], STROKE, color)
-            .stroke(
-                vec![[12.0, 17.0], [17.0, 17.0], [17.0, 12.0]],
-                STROKE,
-                color,
-            ),
-        Icon::Window => rect(s, 3.0, 4.0, 14.0, 12.0, color).line(
-            [3.0, 7.5],
-            [17.0, 7.5],
-            STROKE,
-            LineCap::Round,
-            color,
-        ),
-        Icon::Display => rect(s, 2.5, 3.0, 15.0, 11.5, color)
-            .line([10.0, 14.5], [10.0, 17.0], STROKE, LineCap::Round, color)
-            .line([6.5, 17.0], [13.5, 17.0], STROKE, LineCap::Round, color),
-        Icon::TextSelect => s
-            .stroke(vec![[7.0, 2.5], [2.5, 2.5], [2.5, 7.0]], STROKE, color)
-            .stroke(vec![[13.0, 2.5], [17.5, 2.5], [17.5, 7.0]], STROKE, color)
-            .stroke(vec![[2.5, 13.0], [2.5, 17.5], [7.0, 17.5]], STROKE, color)
-            .stroke(
-                vec![[13.0, 17.5], [17.5, 17.5], [17.5, 13.0]],
-                STROKE,
-                color,
-            )
-            .line([6.5, 7.0], [13.5, 7.0], STROKE, LineCap::Round, color)
-            .line([10.0, 7.0], [10.0, 13.5], STROKE, LineCap::Round, color),
-        Icon::Confirm => line(s, &[[3.0, 10.0], [8.0, 15.0], [17.0, 5.0]], color),
-        Icon::Cancel => s
-            .line([4.0, 4.0], [16.0, 16.0], STROKE, LineCap::Round, color)
-            .line([16.0, 4.0], [4.0, 16.0], STROKE, LineCap::Round, color),
-        Icon::Reset => line(
-            s,
-            &[
-                [5.0, 7.0],
-                [3.0, 10.0],
-                [6.0, 11.0],
-                [3.0, 10.0],
-                [4.5, 6.0],
-                [8.0, 3.5],
-                [12.5, 4.0],
-                [16.0, 7.0],
-                [16.5, 11.5],
-                [14.0, 15.0],
-                [9.5, 16.5],
-                [6.0, 14.5],
-            ],
-            color,
-        ),
-        Icon::Select => s.stroke_svg("M5.4 3.8 15 10.2l-4.6.6 2 4.2-1.9.9-2.1-4.2-3 3z", 1.2, LineCap::Round, color),
-        Icon::Pan => line(
-            s,
-            &[
-                [4.0, 10.0],
-                [7.0, 15.8],
-                [13.0, 15.8],
-                [16.0, 11.0],
-                [15.5, 6.0],
-                [13.5, 6.0],
-                [13.5, 9.0],
-                [13.0, 4.0],
-                [11.0, 4.0],
-                [11.0, 8.0],
-                [10.0, 3.0],
-                [8.0, 3.0],
-                [8.0, 10.0],
-                [6.0, 7.0],
-                [4.0, 8.0],
-                [4.0, 10.0],
-            ],
-            color,
-        ),
-        Icon::Style => s.stroke_svg("M3 6h8m3 0h3M3 14h3m3 0h8", 1.5, LineCap::Round, color)
-            .stroke_path(&ring(12.5,6.0,1.8),1.5,LineCap::Round,color)
-            .stroke_path(&ring(7.5,14.0,1.8),1.5,LineCap::Round,color),
-        Icon::Pen => s.stroke_svg("m3.3 16.7 1.1-4.2 6.7-6.7 3.1 3.1-6.7 6.7z M5.1 12l2.9 2.9", 1.5, LineCap::Round, color)
-            .fill_svg(
-                "M11.5 5.4l2.3-2.3q.4-.4.8 0l2.3 2.3q.4.4 0 .8l-2.3 2.3q-.4.4-.8 0l-2.3-2.3q-.4-.4 0-.8Z",
-                Color { r: 0.95, g: 0.27, b: 0.24, a: 1.0 },
-            ),
-        Icon::Highlighter => s.stroke_svg("m5 11.5 6.7-8.2 4.6 3.8-6.8 8.2z M5.7 12.4l-2 2.7 2.8 1.1 1.7-2", 1.5, LineCap::Round, color)
-            .line([2.8,17.4],[10.6,17.4],1.5,LineCap::Round,color),
-        Icon::Line => s.line([3.0, 16.0], [17.0, 4.0], STROKE, LineCap::Round, color),
-        Icon::Arrow => line(s, &[[3.0, 16.0], [16.5, 3.5], [15.0, 9.0]], color).line(
-            [16.5, 3.5],
-            [11.0, 5.0],
-            STROKE,
-            LineCap::Round,
-            color,
-        ),
-        Icon::Shape => s.stroke_svg("M9 6a4 4 0 1 0-3.4 5.1 M8.8 8.2h7.6q.8 0 .8.8v7.4q0 .8-.8.8H8.8q-.8 0-.8-.8V9q0-.8.8-.8Z", 1.5, LineCap::Round, color),
-        Icon::Rectangle => rect(s, 3.0, 4.0, 14.0, 12.0, color),
-        Icon::RoundedRectangle => s.stroke_svg("M6 4.1h8a2.7 2.7 0 0 1 2.7 2.7v6.4a2.7 2.7 0 0 1-2.7 2.7H6a2.7 2.7 0 0 1-2.7-2.7V6.8A2.7 2.7 0 0 1 6 4.1Z", 1.5, LineCap::Round, color),
-        Icon::Ellipse => s.stroke_svg("M17 10a7 5.5 0 1 1-14 0 7 5.5 0 1 1 14 0Z", 1.5, LineCap::Round, color),
-        Icon::Text => s
-            .line([4.0, 4.0], [16.0, 4.0], STROKE, LineCap::Round, color)
-            .line([10.0, 4.0], [10.0, 16.0], STROKE, LineCap::Round, color)
-            .line([7.0, 16.0], [13.0, 16.0], STROKE, LineCap::Round, color),
-        Icon::Effects => return Artwork::Svg(&rune::Icon { name: "runeshot-effects", view: 20.0, body: include_str!("../assets/icons/effects.svg") }),
-        Icon::Blur => return Artwork::Svg(&rune::Icon { name: "runeshot-blur", view: 20.0, body: include_str!("../assets/icons/blur.svg") }),
-        Icon::Pixelate => return Artwork::Svg(&rune::Icon { name: "runeshot-pixelate", view: 20.0, body: include_str!("../assets/icons/pixelate.svg") }),
-        Icon::Redact => return Artwork::Svg(&rune::Icon { name: "runeshot-redact", view: 20.0, body: include_str!("../assets/icons/redact.svg") }),
-        Icon::Step => s
-            .stroke_path(&ring(10.0, 10.0, 7.0), STROKE, LineCap::Round, color)
-            .stroke(vec![[8.5, 7.0], [10.5, 5.8], [10.5, 14.0]], STROKE, color)
-            .line([8.5, 14.0], [12.5, 14.0], STROKE, LineCap::Round, color),
-        Icon::Crop => line(s, &[[4.0, 2.5], [4.0, 14.5], [16.5, 14.5]], color).stroke(
-            vec![[2.5, 5.0], [14.5, 5.0], [14.5, 17.0]],
-            STROKE,
-            color,
-        ),
-        Icon::Eraser => line(
-            s,
-            &[
-                [4.0, 12.5],
-                [12.0, 4.0],
-                [16.5, 8.3],
-                [9.0, 16.0],
-                [5.5, 16.0],
-                [4.0, 12.5],
-            ],
-            color,
         )
-        .line([8.0, 8.2], [12.5, 12.2], STROKE, LineCap::Round, color),
-        Icon::Undo | Icon::Redo => {
-            let flip = if kind == Icon::Undo { 1.0 } else { -1.0 };
-            let x = |v: f32| 10.0 + (v - 10.0) * flip;
-            line(s, &[[x(7.0), 5.0], [x(3.0), 8.5], [x(7.0), 12.0]], color).stroke(
-                vec![
-                    [x(3.0), 8.5],
-                    [x(12.0), 8.5],
-                    [x(16.5), 12.0],
-                    [x(16.5), 15.5],
-                ],
-                STROKE,
-                color,
-            )
-        }
-        Icon::Copy => s.stroke_svg("M6 12H4.4a1.4 1.4 0 0 1-1.4-1.4V4.4A1.4 1.4 0 0 1 4.4 3H11a1.4 1.4 0 0 1 1.4 1.4V6 M8.6 7.8h6.9q1.2 0 1.2 1.2v7q0 1.2-1.2 1.2H8.6q-1.2 0-1.2-1.2V9q0-1.2 1.2-1.2Z", 1.5, LineCap::Round, color),
-        Icon::Save => s.stroke_svg("M4 3.4h9.4L17 7v8.5q0 1.1-1.1 1.1H4q-1.1 0-1.1-1.1V4.5q0-1.1 1.1-1.1Z M6 3.5v4.4h6.3V3.5 M6.3 16.5v-5.3h7.3v5.3", 1.5, LineCap::Round, color),
-        Icon::Pin => s.stroke_svg("m10.3 3 6.7 6.7 M11 3.8l-4.2 4.3-2.2.3-.8.8 7 7 .8-.8.3-2.2 4.3-4.2 M7.4 12.6l-4.2 4.2", 1.5, LineCap::Round, color),
-        Icon::Frame => s.stroke_svg("M3 3h14v14H3z M6 6h8v8H6z", 1.5, LineCap::Round, color),
-        Icon::Folder => line(
-            s,
-            &[
-                [2.0, 6.0],
-                [2.0, 4.5],
-                [7.5, 4.5],
-                [9.5, 6.5],
-                [18.0, 6.5],
-                [18.0, 15.5],
-                [2.0, 15.5],
-                [2.0, 6.0],
-            ],
-            color,
+    };
+}
+
+// Filled screenshot mark adapted from the supplied screenshot-icon.svg source.
+const PHOTO: &rune::Icon = &rune::Icon {
+    name: "runeshot-photo",
+    view: 122.88,
+    body: r#"<path fill="currentColor" transform="scale(1 1.04561)" d="
+        M74.01 0v11.98H19.13c-3.93.01-7.14 3.22-7.15 7.15v17.74H0V19.13
+        C0 18.06.09 17.04.26 15.99 1.17 10.62 4.25 5.99 8.82 3.03
+        11.95 1.03 15.42.02 19.13 0Z
+        M106.86 101.52v16H94.87v-16H79.60V89.53H94.87V69.72h11.98v19.81h16.03v11.99Z
+        M0 48.85h11.98v33.53c.01 2.69 1.52 5.12 3.9 6.36L10.4 99.4
+        C6.43 97.34 3.34 94.04 1.56 89.94.52 87.51.01 85.02 0 82.39Z
+        M24.89 101.52V89.53h42.73v11.99Z
+        M106.85 57.74H94.87V19.13c-.01-3.93-3.22-7.14-7.15-7.15h-1.73V0h1.73
+        c1.07 0 2.09.09 3.14.26 5.37.91 10 3.99 12.96 8.56
+        2 3.13 3.01 6.6 3.03 10.31Z"/>"#,
+};
+
+fn artwork(kind: Icon) -> &'static rune::Icon {
+    match kind {
+        Icon::Capture => outline!(
+            "capture",
+            "M6 6h8c1.7 0 2.5.8 2.5 2.5v5c0 1.7-.8 2.5-2.5 2.5H6c-1.7 0-2.5-.8-2.5-2.5v-5C3.5 6.8 4.3 6 6 6Z",
+            r#"<circle cx="10" cy="11" r="2.65" stroke-width="1.5"/>"#
         ),
-        Icon::Export => line(s, &[[10.0, 13.0], [10.0, 3.0], [6.5, 6.5]], color)
-            .line([10.0, 3.0], [13.5, 6.5], STROKE, LineCap::Round, color)
-            .stroke(
-                vec![[4.0, 10.5], [4.0, 17.0], [16.0, 17.0], [16.0, 10.5]],
-                STROKE,
-                color,
-            ),
-        Icon::Layers => line(
-            s,
-            &[
-                [3.0, 7.0],
-                [10.0, 3.0],
-                [17.0, 7.0],
-                [10.0, 11.0],
-                [3.0, 7.0],
-            ],
-            color,
-        )
-        .stroke(vec![[3.0, 11.0], [10.0, 15.0], [17.0, 11.0]], STROKE, color)
-        .stroke(vec![[3.0, 14.5], [10.0, 18.0], [17.0, 14.5]], STROKE, color),
-        Icon::History => s
-            .stroke_path(&ring(10.0, 10.0, 6.5), STROKE, LineCap::Round, color)
-            .stroke(vec![[10.0, 6.0], [10.0, 10.0], [13.0, 12.0]], STROKE, color),
-        Icon::Visible => s
-            .stroke_path(
-                &Path::new()
-                    .move_to([2.1, 10.0])
-                    .cubic_to([6.2, 3.1], [13.8, 3.1], [17.9, 10.0])
-                    .cubic_to([13.8, 16.9], [6.2, 16.9], [2.1, 10.0])
-                    .close(),
-                STROKE,
-                LineCap::Round,
-                color,
-            )
-            .fill_path(&ring(10.0, 10.0, 2.3), color),
-        Icon::Hidden => s
-            .stroke_path(
-                &Path::new()
-                    .move_to([8.5, 5.0])
-                    .cubic_to([12.3, 4.4], [15.4, 6.3], [17.9, 10.0])
-                    .cubic_to([17.3, 11.0], [16.5, 11.9], [15.7, 12.6])
-                    .move_to([11.5, 15.0])
-                    .cubic_to([7.7, 15.6], [4.6, 13.7], [2.1, 10.0])
-                    .cubic_to([2.7, 9.0], [3.5, 8.1], [4.3, 7.4]),
-                STROKE,
-                LineCap::Round,
-                color,
-            )
-            .line([3.0, 3.0], [17.0, 17.0], STROKE, LineCap::Round, color),
-        Icon::Locked | Icon::Unlocked => {
-            let shackle = if kind == Icon::Locked {
-                Path::new()
-                    .move_to([6.4, 9.0])
-                    .line_to([6.4, 6.5])
-                    .cubic_to([6.4, 2.0], [13.6, 2.0], [13.6, 6.5])
-                    .line_to([13.6, 9.0])
-            } else {
-                Path::new()
-                    .move_to([6.4, 9.0])
-                    .line_to([6.4, 6.5])
-                    .cubic_to([6.4, 2.4], [12.5, 1.9], [13.6, 5.4])
-            };
-            s.stroke_path(&shackle, STROKE, LineCap::Round, color)
-                .stroke_path(
-                    &Path::new()
-                        .move_to([5.4, 9.0])
-                        .line_to([14.6, 9.0])
-                        .cubic_to([15.6, 9.0], [16.0, 9.5], [16.0, 10.5])
-                        .line_to([16.0, 15.7])
-                        .cubic_to([16.0, 16.7], [15.6, 17.2], [14.6, 17.2])
-                        .line_to([5.4, 17.2])
-                        .cubic_to([4.4, 17.2], [4.0, 16.7], [4.0, 15.7])
-                        .line_to([4.0, 10.5])
-                        .cubic_to([4.0, 9.5], [4.4, 9.0], [5.4, 9.0])
-                        .close(),
-                    STROKE,
-                    LineCap::Round,
-                    color,
-                )
-                .line([10.0, 12.2], [10.0, 14.0], STROKE, LineCap::Round, color)
-        }
-        Icon::LayerGrip => line(s, &[[6.7, 5.5], [10.0, 2.7], [13.3, 5.5]], color)
-            .stroke(vec![[6.7, 14.5], [10.0, 17.3], [13.3, 14.5]], STROKE, color)
-            .line([5.0, 8.5], [15.0, 8.5], STROKE, LineCap::Round, color)
-            .line([5.0, 11.5], [15.0, 11.5], STROKE, LineCap::Round, color),
-        Icon::Delete => line(s, &[[4.0, 6.0], [16.0, 6.0]], color)
-            .stroke(
-                vec![[6.0, 6.0], [7.0, 17.0], [13.0, 17.0], [14.0, 6.0]],
-                STROKE,
-                color,
-            )
-            .stroke(
-                vec![[7.0, 6.0], [8.0, 3.5], [12.0, 3.5], [13.0, 6.0]],
-                STROKE,
-                color,
-            ),
-        Icon::Fullscreen | Icon::Fit => line(s, &[[8.0, 3.0], [3.0, 3.0], [3.0, 8.0]], color)
-            .stroke(vec![[12.0, 3.0], [17.0, 3.0], [17.0, 8.0]], STROKE, color)
-            .stroke(vec![[3.0, 12.0], [3.0, 17.0], [8.0, 17.0]], STROKE, color)
-            .stroke(
-                vec![[17.0, 12.0], [17.0, 17.0], [12.0, 17.0]],
-                STROKE,
-                color,
-            ),
-        Icon::ZoomIn | Icon::ZoomOut => {
-            let mut v = s
-                .stroke_path(&ring(8.5, 8.5, 5.2), STROKE, LineCap::Round, color)
-                .line([12.3, 12.3], [17.0, 17.0], STROKE, LineCap::Round, color)
-                .line([5.8, 8.5], [11.2, 8.5], STROKE, LineCap::Round, color);
-            if kind == Icon::ZoomIn {
-                v = v.line([8.5, 5.8], [8.5, 11.2], STROKE, LineCap::Round, color);
-            }
-            v
-        }
-        Icon::Add => s
-            .line([4.0, 10.0], [16.0, 10.0], STROKE, LineCap::Round, color)
-            .line([10.0, 4.0], [10.0, 16.0], STROKE, LineCap::Round, color),
-        Icon::Eyedropper => s
-            .stroke_svg(
-                "M9.3 7.4 12.6 10.7 7.4 15.9 3 17 4.1 12.6Z M8.8 6.9l4.3 4.3 M10.5 8.6l4.3-4.3a1.65 1.65 0 0 1 2.3 2.3l-4.3 4.3",
-                STROKE,
-                LineCap::Round,
-                color,
-            ),
-        Icon::PaletteManage => s
-            .stroke_svg(
-                "M10 2.8c-4.3 0-7.7 3.1-7.7 7.2 0 3.8 3.1 6.7 6.5 6.7h1c1 0 1.5-.7 1.3-1.5l-.4-1.4c-.2-.8.4-1.5 1.2-1.5h2.4c2.1 0 3.5-1.3 3.5-3.1 0-3.6-3.5-6.4-7.8-6.4Z",
-                1.4,
-                LineCap::Round,
-                color,
-            )
-            .fill_path(&ring(6.0, 10.1, 1.1), color)
-            .fill_path(&ring(8.0, 6.4, 1.1), color)
-            .fill_path(&ring(12.1, 6.3, 1.1), color)
-            .fill_path(&ring(14.6, 9.0, 1.1), color),
-        Icon::PaletteReveal | Icon::PaletteFold => {
-            let expanded = kind == Icon::PaletteFold;
-            let (swatch_y, edge_y, tip_y) = if expanded {
-                (14.0, 8.5, 4.5)
-            } else {
-                (6.0, 11.5, 15.5)
-            };
-            line(
-                s.fill_path(&ring(4.5, swatch_y, 1.7), color)
-                    .fill_path(&ring(10.0, swatch_y, 1.7), color)
-                    .fill_path(&ring(15.5, swatch_y, 1.7), color),
-                &[[6.0, edge_y], [10.0, tip_y], [14.0, edge_y]],
-                color,
-            )
-        }
-        Icon::BadgeFill => s
-            .stroke_path(&ring(10.0, 10.0, 6.8), 1.4, LineCap::Round, color)
-            .fill_path(
-                &Path::new()
-                    .move_to([3.8, 10.0])
-                    .cubic_to([3.8, 13.4], [6.6, 16.2], [10.0, 16.2])
-                    .cubic_to([13.4, 16.2], [16.2, 13.4], [16.2, 10.0])
-                    .close(),
-                color,
-            ),
-        Icon::BadgeNumeral => s.stroke_svg(
-            "M7.2 6.4 10.2 4.2v8.5M7.4 12.7h5.7M4.4 16.7h11.2",
-            STROKE,
-            LineCap::Round,
-            color,
+        Icon::Photo => PHOTO,
+        Icon::ScreenRec => outline!(
+            "screen-rec",
+            "M5.7 1.5H3Q1.5 1.5 1.5 3v2.7m12.8-4.2H17q1.5 0 1.5 1.5v2.7M1.5 14.3V17q0 1.5 1.5 1.5h2.7m8.6 0H17q1.5 0 1.5-1.5v-2.7",
+            r##"<circle cx="10" cy="7.25" r="3" fill="none" stroke="#ed8e87" stroke-width="1.8"/>
+               <path d="M4.6 16v-3h1.1a.75.75 0 0 1 0 1.5H4.6m1 0 1 1.5m3.7-3H8.4v3h1.9m-1.9-1.5h1.55m5.35-1.23a1.5 1.5 0 1 0 0 2.46"
+                     stroke-width=".72"/>"##
         ),
-        Icon::SequenceReset => s.stroke_svg(
-            "M4.1 9A6.4 6.4 0 1 1 5.1 14M4.1 9l.1-3.6M4.1 9l3.5-.6M9.1 8.4l1.5-1v5.2",
-            1.5,
-            LineCap::Round,
-            color,
+        Icon::Video => outline!(
+            "video",
+            "M13 8.25l3.55-2.05q.65-.38.65.38v6.84q0 .76-.65.38L13 11.75",
+            r#"<rect x="3" y="5" width="10" height="10" rx="1.65"/>"#
         ),
-        Icon::SequenceRenumber => s.stroke_svg(
-            "m3.8 4.4 1.2-.9v4.4M3.8 11.2c.1-2 3.4-1.9 3.4.1 0 1.5-2.3 2.1-3.4 4.1h3.5M10.5 5.4h6.2M10.5 12.7h6.2",
-            1.5,
-            LineCap::Round,
-            color,
+        Icon::PauseRecording => svg_icon!(
+            "pause-recording",
+            r#"<rect x="5.1" y="3.5" width="3.3" height="13" rx="1.15" fill="currentColor"/>
+               <rect x="11.6" y="3.5" width="3.3" height="13" rx="1.15" fill="currentColor"/>"#
         ),
-        Icon::More => s
-            .stroke_path(&ring(4.0, 10.0, 1.0), STROKE, LineCap::Round, color)
-            .stroke_path(&ring(10.0, 10.0, 1.0), STROKE, LineCap::Round, color)
-            .stroke_path(&ring(16.0, 10.0, 1.0), STROKE, LineCap::Round, color),
-        Icon::Preferences => s
-            .stroke_with(
-                vec![
-                    [8.5, 2.0],
-                    [11.5, 2.0],
-                    [12.0, 4.0],
-                    [13.3, 4.8],
-                    [15.3, 4.2],
-                    [17.0, 7.0],
-                    [15.4, 8.5],
-                    [15.4, 10.8],
-                    [17.0, 12.5],
-                    [15.3, 15.4],
-                    [13.1, 14.9],
-                    [11.9, 15.6],
-                    [11.4, 18.0],
-                    [8.6, 18.0],
-                    [8.0, 15.6],
-                    [6.7, 14.9],
-                    [4.7, 15.5],
-                    [3.0, 12.6],
-                    [4.5, 11.0],
-                    [4.5, 9.0],
-                    [3.0, 7.4],
-                    [4.7, 4.5],
-                    [6.7, 5.0],
-                    [8.0, 4.1],
-                ],
-                true,
-                1.5,
-                LineCap::Round,
-                color,
-            )
-            .stroke_path(&ring(10.0, 10.0, 2.6), 1.5, LineCap::Round, color),
-        Icon::Grid => rect(
-            rect(
-                rect(
-                    rect(s, 2.5, 2.5, 6.0, 6.0, color),
-                    11.5,
-                    2.5,
-                    6.0,
-                    6.0,
-                    color,
-                ),
-                2.5,
-                11.5,
-                6.0,
-                6.0,
-                color,
-            ),
-            11.5,
-            11.5,
-            6.0,
-            6.0,
-            color,
+        Icon::ResumeRecording => svg_icon!(
+            "resume-recording",
+            r#"<path fill="currentColor" d="M6 4.4q0-1.5 1.3-.72l9.1 5.56q1.25.76 0 1.52l-9.1 5.56Q6 17.1 6 15.6Z"/>"#
         ),
-        Icon::Guides => s
-            .line([5.0, 2.0], [5.0, 18.0], STROKE, LineCap::Round, color)
-            .line([15.0, 2.0], [15.0, 18.0], STROKE, LineCap::Round, color)
-            .line([2.0, 10.0], [18.0, 10.0], STROKE, LineCap::Round, color),
-        Icon::Align => s
-            .line([3.0, 3.0], [3.0, 17.0], STROKE, LineCap::Round, color)
-            .stroke_with(
-                vec![[6.0, 5.0], [16.0, 5.0], [16.0, 9.0], [6.0, 9.0]],
-                true,
-                STROKE,
-                LineCap::Round,
-                color,
-            )
-            .stroke_with(
-                vec![[6.0, 12.0], [13.0, 12.0], [13.0, 16.0], [6.0, 16.0]],
-                true,
-                STROKE,
-                LineCap::Round,
-                color,
-            ),
-        Icon::Group => rect(
-            rect(s, 2.5, 5.0, 9.0, 10.0, color),
-            8.5,
-            3.0,
-            9.0,
-            10.0,
-            color,
+        Icon::StopRecording => svg_icon!(
+            "stop-recording",
+            r#"<rect x="5" y="5" width="10" height="10" rx="1.3" fill="none" stroke="currentColor" stroke-width="1.65"/>"#
         ),
-        Icon::ChevronDown => line(s, &[[5.0, 7.5], [10.0, 12.5], [15.0, 7.5]], color),
+        Icon::Microphone => outline!(
+            "microphone",
+            "M4.7 9.5v.45a5.3 5.3 0 0 0 10.6 0V9.5M10 15.25v2.45m-2.4 0h4.8",
+            r#"<rect x="7.5" y="2.3" width="5" height="10.2" rx="2.5" fill="currentColor" stroke="none"/>"#
+        ),
+        Icon::MicrophoneMuted => outline!(
+            "microphone-muted",
+            "m3 3 14 14m-9.5-6.8A2.5 2.5 0 0 0 10 12.5M7.85 3.5a2.5 2.5 0 0 1 4.65 1.3v3.7M4.7 9.5v.45a5.3 5.3 0 0 0 6.9 5.05m3.46-3.46q.24-.76.24-1.59V9.5M10 15.25v2.45m-2.4 0h4.8"
+        ),
+        Icon::SystemSound => outline!(
+            "system-sound",
+            "M12.7 7.15a4.05 4.05 0 0 1 0 5.7m2.5-8a7.3 7.3 0 0 1 0 10.3",
+            r#"<path fill="currentColor" stroke="none" d="M3.3 7h2.1l3.3-3.05q.9-.83.9.4v11.3q0 1.23-.9.4L5.4 13H3.3q-1 0-1-1v-4q0-1 1-1Z"/>"#
+        ),
+        Icon::SystemSoundMuted => outline!(
+            "system-sound-muted",
+            "m13.1 8 4 4m0-4-4 4",
+            r#"<path fill="currentColor" stroke="none" d="M3.3 7h2.1l3.3-3.05q.9-.83.9.4v11.3q0 1.23-.9.4L5.4 13H3.3q-1 0-1-1v-4q0-1 1-1Z"/>"#
+        ),
+        Icon::Region | Icon::Fullscreen | Icon::Fit => outline!(
+            "region",
+            "M7.55 3.2H4.8q-1.6 0-1.6 1.6v2.75m9.25-4.35h2.75q1.6 0 1.6 1.6v2.75M3.2 12.45v2.75q0 1.6 1.6 1.6h2.75m9.25-4.35v2.75q0 1.6-1.6 1.6h-2.75"
+        ),
+        Icon::Window => outline!(
+            "window",
+            "M3.2 7.65h13.6",
+            r#"<rect x="3.2" y="4.15" width="13.6" height="11.7" rx="1.6"/>"#
+        ),
+        Icon::Display => outline!(
+            "display",
+            "M10 14v2.95m-3.8 0h7.6",
+            r#"<rect x="2.65" y="3.2" width="14.7" height="10.8" rx="1.65"/>"#
+        ),
+        Icon::TextSelect => outline!(
+            "text-select",
+            "M6.5 2.8H4.2Q2.8 2.8 2.8 4.2v2.3m10.7-3.7h2.3q1.4 0 1.4 1.4v2.3M2.8 13.5v2.3q0 1.4 1.4 1.4h2.3m10.7-3.7v2.3q0 1.4-1.4 1.4h-2.3M6.75 7.2h6.5M10 7.2v6.2"
+        ),
+        Icon::Confirm => outline!("confirm", "m3.7 10.35 3.7 3.7q.55.55 1.05-.05l7.8-8"),
+        Icon::Cancel => outline!("cancel", "m4.7 4.7 10.6 10.6m0-10.6L4.7 15.3"),
+        Icon::Reset => outline!(
+            "reset",
+            "M3.55 9a6.55 6.55 0 1 1 2.1 5.9M3.45 5.55v2.95q0 .6.6.6H7"
+        ),
+        Icon::Select => outline!(
+            "select",
+            "M5.2 4.05q0-.5.42-.22l9 5.9q.5.32-.09.46l-3.55.75 1.72 3.35q.2.4-.2.6l-1.3.65q-.4.2-.6-.2l-1.75-3.28-2.98 2.3q-.67.5-.67-.3Z"
+        ),
+        Icon::Pan => outline!(
+            "pan",
+            "M6.45 11.05 5.2 9.8a1.37 1.37 0 0 0-2.13 1.67l2.2 3.73Q6.3 17 8.75 17h2.4c3.4 0 5-2.1 5-5.15V8.6a1.18 1.18 0 0 0-2.36 0
+             V6.2a1.22 1.22 0 0 0-2.44 0V4.25a1.22 1.22 0 0 0-2.44 0v1.3a1.23 1.23 0 0 0-2.46 0Z
+             M8.91 5.55v3.3m2.44-2.65V9m2.44-.4v.8"
+        ),
+        Icon::Style => outline!(
+            "style",
+            "M3.25 6.1h7.45m3.6 0h2.45m-13.5 7.8H5.7m3.6 0h7.45",
+            r#"<circle cx="12.5" cy="6.1" r="1.8"/>
+               <circle cx="7.5" cy="13.9" r="1.8"/>"#
+        ),
+        Icon::Pen => outline!(
+            "pen",
+            "m11.95 5.3-7.3 7.3q-.28.28-.4.68l-.79 2.85q-.16.58.42.42l2.85-.79q.4-.12.68-.4l7.3-7.3m-9.98 4.47 2.76 2.77",
+            r##"<path fill="#f98e86" stroke="none" d="m11.55 5.05 1.92-1.92q.61-.61 1.22 0l2.18 2.18q.61.61 0 1.22l-1.92 1.92Z"/>"##
+        ),
+        Icon::Highlighter => outline!(
+            "highlighter",
+            "m5.35 10.75 6.1-7.1q.4-.45.85-.08l3.5 2.96q.45.38.08.85l-6.1 7.12q-.4.46-.86.08l-3.49-2.98q-.45-.38-.08-.85Zm.3 1.05-1.92 2.8 2.5 1.05 1.65-1.92M3 17.35h7.15"
+        ),
+        Icon::Line => outline!("line", "M3.65 16.35 16.35 3.65"),
+        Icon::Arrow => outline!(
+            "arrow",
+            "m3.5 16.35 12.7-12.4m-5.3 1.14 4.95-1.33q.7-.19.51.51L15 9.22"
+        ),
+        Icon::Shape => outline!(
+            "shape",
+            "M10.8 6.4a4.05 4.05 0 1 0-4.4 4.4",
+            r#"<rect x="8.5" y="8.5" width="8.65" height="8.65" rx="1.25"/>"#
+        ),
+        Icon::Rectangle => outline!("rectangle", "M3.25 4.4h13.5v11.2H3.25Z"),
+        Icon::RoundedRectangle => svg_icon!(
+            "rounded-rectangle",
+            r#"<rect x="3.25" y="4.4" width="13.5" height="11.2" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.65"/>"#
+        ),
+        Icon::Ellipse => svg_icon!(
+            "ellipse",
+            r#"<ellipse cx="10" cy="10" rx="6.75" ry="5.6" fill="none" stroke="currentColor" stroke-width="1.65"/>"#
+        ),
+        Icon::Text => outline!("text", "M4 4.25h12m-6 0v11.5m-2.85 0h5.7"),
+        Icon::Effects => svg_icon!("effects", include_str!("../assets/icons/effects.svg")),
+        Icon::Blur => svg_icon!("blur", include_str!("../assets/icons/blur.svg")),
+        Icon::Pixelate => svg_icon!("pixelate", include_str!("../assets/icons/pixelate.svg")),
+        Icon::Redact => svg_icon!("redact", include_str!("../assets/icons/redact.svg")),
+        Icon::Step => outline!(
+            "step",
+            "m8.3 8 1.85-1.35v6.55m-1.85 0H12",
+            r#"<circle cx="10" cy="10" r="6.75"/>"#
+        ),
+        Icon::Crop => outline!(
+            "crop",
+            "M5.15 2.8v10.7q0 1.35 1.35 1.35h10.7M2.8 5.15h10.7q1.35 0 1.35 1.35v10.7"
+        ),
+        Icon::RotateLeft => outline!(
+            "rotate-left",
+            "M6.7 2.85 3.45 6.1l3.25 3.25M3.45 6.1h7.5a5.6 5.6 0 0 1 5.6 5.6v1.15",
+            r#"<rect x="5.25" y="10.85" width="7" height="6.3" rx="1"/>"#
+        ),
+        Icon::RotateRight => outline!(
+            "rotate-right",
+            "M13.3 2.85 16.55 6.1 13.3 9.35M16.55 6.1h-7.5a5.6 5.6 0 0 0-5.6 5.6v1.15",
+            r#"<rect x="7.75" y="10.85" width="7" height="6.3" rx="1"/>"#
+        ),
+        Icon::AspectRatio => outline!(
+            "aspect-ratio",
+            "M5.55 9V7.45H7.1m7.35 3.55v1.55H12.9",
+            r#"<rect x="2.7" y="4.65" width="14.6" height="10.7" rx="1.5"/>"#
+        ),
+        Icon::Eraser => outline!(
+            "eraser",
+            "m3.4 12.2 7.75-7.75a1.2 1.2 0 0 1 1.7 0l3.7 3.7a1.2 1.2 0 0 1 0 1.7l-6.1 6.1H6.1q-.65 0-1.1-.45l-1.6-1.6a1.2 1.2 0 0 1 0-1.7Zm3.95-3.95 5.4 5.4m-2.3 2.3H16"
+        ),
+        Icon::Undo => outline!(
+            "undo",
+            "m7.15 5.55-3.2 2.55q-.55.45 0 .9l3.2 2.55M4 8.55h5.45c4.3 0 6.8 2.15 6.8 5.9"
+        ),
+        Icon::Redo => outline!(
+            "redo",
+            "m12.85 5.55 3.2 2.55q.55.45 0 .9l-3.2 2.55M16 8.55h-5.45c-4.3 0-6.8 2.15-6.8 5.9"
+        ),
+        Icon::Copy => outline!(
+            "copy",
+            "M5.15 12.05h-.4c-1.05 0-1.65-.6-1.65-1.65V4.75C3.1 3.7 3.7 3.1 4.75 3.1h5.65c1.05 0 1.65.6 1.65 1.65v.4",
+            r#"<rect x="7.4" y="7.4" width="9.5" height="9.5" rx="1.65"/>"#
+        ),
+        Icon::Save => outline!(
+            "save",
+            "M4.8 3.3h8.15q.65 0 1.1.45l2.2 2.2q.45.45.45 1.1v8.15q0 1.5-1.5 1.5H4.8q-1.5 0-1.5-1.5V4.8q0-1.5 1.5-1.5ZM6.55 3.3v3.65q0 .8.8.8h4.1q.8 0 .8-.8V3.3M6.55 16.7v-4.4q0-1 .95-1h5q.95 0 .95 1v4.4"
+        ),
+        Icon::Export => outline!(
+            "export",
+            "M10 12.35V3.35M6.8 6.6l2.7-2.75q.5-.5 1 0L13.2 6.6M4 10.4v4.55q0 1.65 1.65 1.65h8.7q1.65 0 1.65-1.65V10.4"
+        ),
+        Icon::Pin => outline!(
+            "pin",
+            "M10.6 3.2l6.2 6.2M11.15 3.75 7.2 7.7l-2.15.3q-.45.06-.77.38l-.6.6 7.34 7.34.6-.6q.32-.32.38-.77l.3-2.15 3.95-3.95M7.35 12.65 3.4 16.6"
+        ),
+        Icon::Frame => svg_icon!(
+            "frame",
+            r#"<g fill="none" stroke="currentColor" stroke-width="1.65"><rect x="3" y="3" width="14" height="14" rx="1.45"/><rect x="6.4" y="6.4" width="7.2" height="7.2" rx=".65"/></g>"#
+        ),
+        Icon::Folder => outline!(
+            "folder",
+            "M2.75 14.55v-9.1q0-1.45 1.45-1.45h2.7q.65 0 1.1.48l1.48 1.57h6.32q1.45 0 1.45 1.45v7.05Q17.25 16 15.8 16H4.2q-1.45 0-1.45-1.45Z"
+        ),
+        Icon::Layers => outline!(
+            "layers",
+            "m3.18 6.8 6.32-3.55q.5-.28 1 0l6.32 3.55q.52.3 0 .6l-6.32 3.55q-.5.28-1 0L3.18 7.4q-.52-.3 0-.6Zm.05 4.25 6.27 3.48q.5.28 1 0l6.27-3.48m-13.54 3.6 6.27 3.48q.5.28 1 0l6.27-3.48"
+        ),
+        Icon::History => outline!(
+            "history",
+            "M10 6.15v3.4q0 .5.42.75l2.35 1.5",
+            r#"<circle cx="10" cy="10" r="6.6"/>"#
+        ),
+        Icon::Visible => outline!(
+            "visible",
+            "M2.3 10c3.95-6.55 11.45-6.55 15.4 0-3.95 6.55-11.45 6.55-15.4 0Z",
+            r#"<circle cx="10" cy="10" r="2.2" fill="currentColor" stroke="none"/>"#
+        ),
+        Icon::Hidden => outline!(
+            "hidden",
+            "M8.6 5.15c3.65-.55 6.74 1.35 9.1 4.85a13.6 13.6 0 0 1-2.1 2.45m-4.2 2.4C7.75 15.4 4.66 13.5 2.3 10a13.6 13.6 0 0 1 2.1-2.45M3.45 3.45l13.1 13.1"
+        ),
+        Icon::Locked => outline!(
+            "locked",
+            "M6.4 9.05v-2.3a3.6 3.6 0 1 1 7.2 0v2.3",
+            r#"<rect x="4.15" y="9.05" width="11.7" height="8" rx="1.7"/><path d="M10 12.15v1.75"/>"#
+        ),
+        Icon::Unlocked => outline!(
+            "unlocked",
+            "M6.4 9.05v-2.3a3.6 3.6 0 0 1 7.04-1.06",
+            r#"<rect x="4.15" y="9.05" width="11.7" height="8" rx="1.7"/><path d="M10 12.15v1.75"/>"#
+        ),
+        Icon::LayerGrip => outline!(
+            "layer-grip",
+            "m6.8 5.55 2.75-2.3q.45-.38.9 0l2.75 2.3M5.2 8.55h9.6m-9.6 2.9h9.6m-8 3 2.75 2.3q.45.38.9 0l2.75-2.3"
+        ),
+        Icon::Delete => outline!(
+            "delete",
+            "M3.6 6.1h12.8M7.2 6.1V4.9q0-1.2 1.2-1.2h3.2q1.2 0 1.2 1.2v1.2M5.6 6.1l.85 9.25q.13 1.35 1.45 1.35h4.2q1.32 0 1.45-1.35l.85-9.25m-6 2.8.25 4.9m2.95-4.9-.25 4.9"
+        ),
+        Icon::ZoomIn => outline!(
+            "zoom-in",
+            "M6.1 8.55H11m-2.45-2.45V11m3.75 1.3 4.4 4.4",
+            r#"<circle cx="8.55" cy="8.55" r="5.1"/>"#
+        ),
+        Icon::ZoomOut => outline!(
+            "zoom-out",
+            "M6.1 8.55H11m1.3 3.75 4.4 4.4",
+            r#"<circle cx="8.55" cy="8.55" r="5.1"/>"#
+        ),
+        Icon::Add => outline!("add", "M4.2 10h11.6M10 4.2v11.6"),
+        Icon::Eyedropper => outline!(
+            "eyedropper",
+            "m9.3 7.4 3.3 3.3-5.08 5.08q-.18.18-.42.25l-3.35.9q-.68.18-.5-.5l.9-3.35q.07-.24.25-.42L9.3 7.4Zm-.75-.75 4.8 4.8m-2.85-2.85 4.25-4.25a1.65 1.65 0 0 1 2.33 2.33l-4.25 4.25"
+        ),
+        Icon::PaletteManage => outline!(
+            "palette-manage",
+            "M10 3C5.85 3 2.6 5.95 2.6 10c0 3.8 3.1 6.65 6.55 6.65h.65c1 0 1.55-.65 1.3-1.5l-.36-1.25c-.26-.9.35-1.6 1.25-1.6h2.3c1.94 0 3.1-1.1 3.1-2.85C17.39 5.9 14.15 3 10 3Z",
+            r#"<g fill="currentColor" stroke="none"><circle cx="6.15" cy="10.2" r="1.05"/><circle cx="8" cy="6.55" r="1.05"/><circle cx="12" cy="6.45" r="1.05"/><circle cx="14.45" cy="9" r="1.05"/></g>"#
+        ),
+        Icon::PaletteReveal => outline!(
+            "palette-reveal",
+            "m6.1 11.8 3.4 3.45q.5.5 1 0l3.4-3.45",
+            r#"<g fill="currentColor" stroke="none"><circle cx="4.6" cy="6" r="1.6"/><circle cx="10" cy="6" r="1.6"/><circle cx="15.4" cy="6" r="1.6"/></g>"#
+        ),
+        Icon::PaletteFold => outline!(
+            "palette-fold",
+            "m6.1 8.2 3.4-3.45q.5-.5 1 0l3.4 3.45",
+            r#"<g fill="currentColor" stroke="none"><circle cx="4.6" cy="14" r="1.6"/><circle cx="10" cy="14" r="1.6"/><circle cx="15.4" cy="14" r="1.6"/></g>"#
+        ),
+        Icon::BadgeFill => svg_icon!(
+            "badge-fill",
+            r#"<circle cx="10" cy="10" r="6.6" fill="none" stroke="currentColor" stroke-width="1.65"/>
+               <path d="M3.4 10a6.6 6.6 0 0 0 13.2 0Z" fill="currentColor"/>"#
+        ),
+        Icon::BadgeNumeral => outline!(
+            "badge-numeral",
+            "m7.55 6.2 2.6-1.95v8.2m-2.6 0h5.2m-8.2 3.85h10.9"
+        ),
+        Icon::SequenceReset => outline!(
+            "sequence-reset",
+            "M4 8.75a6.25 6.25 0 1 1 1.2 5.2M4.05 5.55v2.65q0 .65.65.65h2.6m1.85-.15 1.4-1.15v4.9"
+        ),
+        Icon::SequenceRenumber => outline!(
+            "sequence-renumber",
+            "m3.85 4.45 1.2-.9v4.2m-1.3 3.55c.15-1.8 3.35-1.9 3.35.1 0 1.45-2.25 2.2-3.35 4h3.45m3.15-9.9h6.25m-6.25 7.25h6.25"
+        ),
+        Icon::More => svg_icon!(
+            "more",
+            r#"<g fill="currentColor"><circle cx="4.4" cy="10" r="1.65"/><circle cx="10" cy="10" r="1.65"/><circle cx="15.6" cy="10" r="1.65"/></g>"#
+        ),
+        Icon::Preferences => outline!(
+            "preferences",
+            "M8.95 2.55h2.1q.42 0 .52.42l.38 1.58 1.72.99 1.57-.47q.41-.12.62.24l1.05 1.82q.21.37-.1.66l-1.18 1.12v1.98
+             l1.18 1.12q.31.29.1.66l-1.05 1.82q-.21.36-.62.24l-1.57-.47-1.72.99-.38 1.58q-.1.42-.52.42h-2.1q-.42 0-.52-.42l-.38-1.58-1.72-.99-1.57.47q-.41.12-.62-.24l-1.05-1.82q-.21-.37.1-.66l1.18-1.12V8.91L3.19 7.79q-.31-.29-.1-.66l1.05-1.82q.21-.36.62-.24l1.57.47 1.72-.99.38-1.58q.1-.42.52-.42Z",
+            r#"<circle cx="10" cy="9.9" r="2.5"/>"#
+        ),
+        Icon::Grid => svg_icon!(
+            "grid",
+            r#"<g fill="none" stroke="currentColor" stroke-width="1.65"><rect x="3" y="3" width="5.35" height="5.35" rx=".85"/><rect x="11.65" y="3" width="5.35" height="5.35" rx=".85"/><rect x="3" y="11.65" width="5.35" height="5.35" rx=".85"/><rect x="11.65" y="11.65" width="5.35" height="5.35" rx=".85"/></g>"#
+        ),
+        Icon::Guides => outline!("guides", "M5.2 2.8v14.4m9.6-14.4v14.4M2.8 10h14.4"),
+        Icon::Align => outline!(
+            "align",
+            "M3.2 3.35v13.3",
+            r#"<g><rect x="6.65" y="4.8" width="9.95" height="4.05" rx=".8"/><rect x="6.65" y="11.5" width="6.9" height="4.05" rx=".8"/></g>"#
+        ),
+        Icon::Group => outline!(
+            "group",
+            "M8.3 4.95V4.5q0-1.35 1.35-1.35h5.9q1.35 0 1.35 1.35v7.15q0 1.35-1.35 1.35h-3.8",
+            r#"<rect x="3.1" y="6.4" width="8.65" height="10.45" rx="1.35"/>"#
+        ),
+        Icon::ChevronDown => outline!("chevron-down", "m5.45 7.85 4.05 4.05q.5.5 1 0l4.05-4.05"),
         Icon::ChevronLeft | Icon::Collapse => {
-            line(s, &[[12.5, 5.0], [7.5, 10.0], [12.5, 15.0]], color)
+            outline!("chevron-left", "m12.1 5.55-4.05 3.95q-.5.5 0 1l4.05 3.95")
         }
-        Icon::Info => s
-            .stroke_path(&ring(10.0, 10.0, 7.0), STROKE, LineCap::Round, color)
-            .fill_path(&ring(10.0, 6.7, 0.9), color)
-            .line([10.0, 9.6], [10.0, 13.4], STROKE, LineCap::Round, color),
-    })
+        Icon::Info => outline!(
+            "info",
+            "M10 9.65v3.8",
+            r#"<circle cx="10" cy="10" r="6.75"/>
+               <circle cx="10" cy="6.8" r=".95" fill="currentColor" stroke="none"/>"#
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -874,6 +573,9 @@ mod tests {
             Icon::Redact,
             Icon::Step,
             Icon::Crop,
+            Icon::RotateLeft,
+            Icon::RotateRight,
+            Icon::AspectRatio,
             Icon::Eraser,
             Icon::Undo,
             Icon::Redo,
@@ -881,6 +583,7 @@ mod tests {
             Icon::Save,
             Icon::Pin,
             Icon::Frame,
+            Icon::Folder,
             Icon::Export,
             Icon::Layers,
             Icon::History,
@@ -903,15 +606,36 @@ mod tests {
             Icon::SequenceReset,
             Icon::SequenceRenumber,
             Icon::More,
+            Icon::Preferences,
+            Icon::Grid,
+            Icon::Guides,
+            Icon::Align,
+            Icon::Group,
+            Icon::ChevronDown,
             Icon::ChevronLeft,
+            Icon::Collapse,
             Icon::Info,
         ];
+        let mut renderer = rune::text::TextSystem::default();
         for icon in all {
             assert_ne!(icon.name(), "");
-            match artwork(icon, Color::WHITE) {
-                Artwork::Shape(shape) => assert!(!shape.is_empty()),
-                Artwork::Svg(svg) => assert!(svg.body.contains("<path")),
+            let glyph = artwork(icon);
+            for size in [20, 25, 30] {
+                assert!(
+                    renderer.icon_quad(glyph, size, [0.0, 0.0]).is_some(),
+                    "{} should render at {size} pixels",
+                    icon.name()
+                );
             }
+        }
+        for icon in [Icon::Pen, Icon::ScreenRec] {
+            assert!(
+                renderer
+                    .color_icon(artwork(icon), 20, Color::WHITE, false)
+                    .is_some(),
+                "{} should also render in colour",
+                icon.name()
+            );
         }
     }
 }

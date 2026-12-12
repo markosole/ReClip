@@ -95,7 +95,7 @@ fn palette_settings_picker_adds_edits_renames_and_removes_only_on_save() {
 fn palette_settings_stale_edit_and_back_preserve_another_windows_change() {
     use runeshot_app::PenSwatch;
     let state = State::default();
-    let mut ui = runtime_at(state, false, (640., 640.), 1.0);
+    let mut ui = runtime_at(state, false, (responsive::MIN_CLIENT_WIDTH, 640.0), 1.0);
     click(&mut ui, "app-settings");
     settle(&mut ui);
     click(&mut ui, "settings-colors");

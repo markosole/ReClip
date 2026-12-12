@@ -143,7 +143,7 @@ pub(super) fn preview(state: &State, palette: &Palette, options: &Options) -> El
             .ok()
             .flatten()
             .map_or_else(rune::Shape::new, |paths| {
-                preview::annotation_shape(&paths, |p| p.map(|v| SIZE / 2.0 + v * scale))
+                preview::annotation_shape(&paths, |p| p.map(|v| SIZE / 2.0 + v * scale), scale)
             });
         *cache = Some((badge, shape));
     }

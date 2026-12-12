@@ -1,5 +1,7 @@
 use super::*;
-use crate::style_inspector::{ColorRole, annotation_palette_controls, stroke_width_controls};
+use crate::style_inspector::{
+    annotation_palette_controls, inspector_icon_button, stroke_width_controls,
+};
 
 fn crop_geometry(state: &State, palette: &Palette, r: DocumentRect) -> El {
     let mut list = col().w_full().gap(3.);
@@ -21,13 +23,16 @@ fn crop_geometry(state: &State, palette: &Palette, r: DocumentRect) -> El {
             .single_line()
             .key(format!("crop-{label}"))
             .label(format!("Crop {label} in image pixels"))
-            .h(27.)
-            .w(78.)
-            .px(5.)
-            .radius(4.)
+            .h(row_height(28., palette.label(), 6.))
+            .w((palette.label().size * 4.5 + 12.).max(78.))
+            .px(6.)
+            .align(Align::Center)
+            .align_y(Align::Center)
+            .radius(5.)
             .border(1., palette.border)
             .color(palette.control_text)
             .fill(palette.surface)
+            .caret(palette.control_text, palette.accent_soft)
             .on_edit(move |s: &mut State| {
                 s.annotations.crop_inputs[i].get_or_insert_with(|| rune::TextEdit::new(&baseline))
             })
@@ -57,6 +62,8 @@ fn crop_geometry(state: &State, palette: &Palette, r: DocumentRect) -> El {
                 .child(
                     text(format!("{label} (px)"))
                         .grow(1.)
+                        .min_w(0.)
+                        .wrap()
                         .font(palette.label())
                         .color(palette.muted),
                 )
@@ -65,6 +72,101 @@ fn crop_geometry(state: &State, palette: &Palette, r: DocumentRect) -> El {
     }
     list
 }
+
+fn crop_controls(state: &State, palette: &Palette) -> El {
+    let aspect = match state.annotations.aspect {
+        Some(1.) => "1:1",
+        Some(ratio) if ratio == 16. / 9. => "16:9",
+        Some(ratio) if ratio == 4. / 3. => "4:3",
+        _ => "Free",
+    };
+    let control = |key, label, glyph| inspector_icon_button(palette, key, label, glyph, false);
+    let mut panel = col().w_full().gap(5.).child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(4.)
+            .child(
+                control("crop-rotate-left", "Rotate left", Icon::RotateLeft)
+                    .on_press(|s: &mut State| s.rotate_crop(false)),
+            )
+            .child(
+                control("crop-rotate-right", "Rotate right", Icon::RotateRight)
+                    .on_press(|s: &mut State| s.rotate_crop(true)),
+            )
+            .child(
+                control("crop-reset", "Restore full image", Icon::Fullscreen).on_press(
+                    |s: &mut State| {
+                        s.prepare_annotations();
+                        if let Some(runtime) = s.document_runtime() {
+                            let size = runtime.editor().document().canvas_size();
+                            s.annotations.pending_crop =
+                                DocumentRect::from_xywh(0., 0., size.width(), size.height()).ok();
+                        }
+                    },
+                ),
+            )
+            .child(el().grow(1.))
+            .child(
+                inspector_icon_button(
+                    palette,
+                    "crop-aspect",
+                    format!("Crop aspect ratio: {aspect}"),
+                    Icon::AspectRatio,
+                    false,
+                )
+                .help(format!("Change crop aspect ratio (current: {aspect})"))
+                .size(
+                    (palette.label().size * 3. + 30.).max(64.),
+                    row_height(30., palette.label(), 6.),
+                )
+                .gap(4.)
+                .child(
+                    text(aspect)
+                        .font(palette.label())
+                        .color(palette.control_text)
+                        .a11y_hidden(),
+                )
+                .on_press(|s: &mut State| {
+                    s.prepare_annotations();
+                    s.annotations.aspect = match s.annotations.aspect {
+                        None => Some(1.),
+                        Some(1.) => Some(16. / 9.),
+                        Some(ratio) if ratio == 16. / 9. => Some(4. / 3.),
+                        _ => None,
+                    };
+                }),
+            ),
+    );
+    if let Some(rect) = state.annotations.pending_crop {
+        panel = panel.child(crop_geometry(state, palette, rect)).child(
+            row()
+                .w_full()
+                .gap(4.)
+                .child(el().grow(1.))
+                .child(
+                    control("crop-cancel", "Cancel crop", Icon::Cancel).on_press(
+                        |s: &mut State| {
+                            s.cancel_annotation_drag();
+                        },
+                    ),
+                )
+                .child(control("crop-apply", "Apply crop", Icon::Confirm).on_press(
+                    |s: &mut State| {
+                        s.apply_crop_box();
+                    },
+                )),
+        );
+    } else {
+        panel = panel.child(
+            text("Drag a crop box on the image.")
+                .font(palette.label())
+                .color(palette.muted),
+        );
+    }
+    panel
+}
+
 impl State {
     fn finish_crop_field(&mut self, i: usize) {
         let Some(edit) = self.annotations.crop_inputs[i].take() else {
@@ -258,23 +360,15 @@ fn contents(state: &State, palette: &Palette, tool: EditorTool, o: Options) -> E
     let mut panel = col().w_full().gap(7.);
     let target = state.annotation_style_target();
     if let Some((doc, style)) = target
-        && !matches!(
-            tool,
-            EditorTool::Crop | EditorTool::Pixelate | EditorTool::Blur
-        )
+        && has_palette(tool)
     {
-        let alternate = if tool == EditorTool::Step {
-            Some((ColorRole::Number, o.text_color))
-        } else {
-            o.fill.map(|fill| (ColorRole::Fill, fill))
-        };
         panel = panel.child(annotation_palette_controls(
             state,
             palette,
             doc,
             style,
             o.color,
-            alternate,
+            o.palette_alternate(tool),
             (tool == EditorTool::Step).then(|| number_sequence::preview(state, palette, &o)),
         ));
     }
@@ -510,70 +604,7 @@ fn contents(state: &State, palette: &Palette, tool: EditorTool, o: Options) -> E
                     .font(palette.label()).color(palette.muted).wrap());
         }
         EditorTool::Crop => {
-            let aspect = state.annotations.aspect;
-            panel = panel.child(
-                row()
-                    .gap(5.)
-                    .child(button("crop-rotate-left", "Rotate left", palette, |s| {
-                        s.rotate_crop(false)
-                    }))
-                    .child(button("crop-rotate-right", "Rotate right", palette, |s| {
-                        s.rotate_crop(true)
-                    })),
-            );
-            panel = panel.child(button("crop-reset", "Restore full image", palette, |s| {
-                s.prepare_annotations();
-                if let Some(r) = s.document_runtime() {
-                    let size = r.editor().document().canvas_size();
-                    s.annotations.pending_crop =
-                        DocumentRect::from_xywh(0., 0., size.width(), size.height()).ok();
-                }
-            }));
-            panel = panel.child(button(
-                "crop-aspect",
-                format!(
-                    "Aspect  {}",
-                    if aspect == Some(1.) {
-                        "1:1"
-                    } else if aspect == Some(16. / 9.) {
-                        "16:9"
-                    } else if aspect == Some(4. / 3.) {
-                        "4:3"
-                    } else {
-                        "Free"
-                    }
-                ),
-                palette,
-                |s| {
-                    s.prepare_annotations();
-                    s.annotations.aspect = match s.annotations.aspect {
-                        None => Some(1.),
-                        Some(v) if v == 1. => Some(16. / 9.),
-                        Some(v) if v == 16. / 9. => Some(4. / 3.),
-                        _ => None,
-                    };
-                },
-            ));
-            if let Some(r) = state.annotations.pending_crop {
-                panel = panel
-                    .child(
-                        row()
-                            .gap(5.)
-                            .child(button("crop-apply", "Apply crop", palette, |s| {
-                                s.apply_crop_box();
-                            }))
-                            .child(button("crop-cancel", "Cancel", palette, |s| {
-                                s.cancel_annotation_drag();
-                            })),
-                    )
-                    .child(crop_geometry(state, palette, r));
-            } else {
-                panel = panel.child(
-                    text("Drag a crop box on the image.")
-                        .font(palette.label())
-                        .color(palette.muted),
-                );
-            }
+            panel = panel.child(crop_controls(state, palette));
         }
         _ => {}
     }

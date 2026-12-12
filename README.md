@@ -104,16 +104,17 @@ The native suite covers Windows capture, editor, and recording flows. [Verificat
 
 ### Build the standalone release and installer
 
-From the repository root, use the x64 MSVC target and a statically linked C runtime for the portable build.
+Run `build-local.bat` from the repository root to build the standalone Windows x64 executable with a statically linked C runtime. The script copies `reclip.exe` to `artifacts\local` and opens that folder.
 
 ```powershell
-$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
-cargo build --locked --release --target x86_64-pc-windows-msvc -p runeshot-desktop --bin reclip
-$exe = '.\target\x86_64-pc-windows-msvc\release\reclip.exe'
+.\build-local.bat
+$exe = '.\artifacts\local\reclip.exe'
 Get-FileHash -Algorithm SHA256 $exe
 ```
 
-The standalone download uses `ReClip.exe` as its filename. To package the same build as a signed development MSIX for Windows 11, run `.\build-msix.bat -Executable $exe` from the repository root. The package and public development certificate are written to `artifacts\msix`.
+To package the same build as a signed development MSIX for Windows 11, run `.\build-msix.bat -Executable $exe` from the repository root. The package and its public signing certificate are written to `artifacts\msix`.
+
+For local MSIX testing, import the `.cer` file from the same build into **Local Computer → Trusted People** with administrator rights, then open the MSIX again. If that certificate is missing on the build PC, the build prints the exact import command. This resolves App Installer certificate errors such as `0x800B010A` for the self-signed development package. Use a signing certificate trusted by the target devices for distribution. [Microsoft App Installer certificate guidance](https://learn.microsoft.com/en-us/windows/msix/app-installer/troubleshoot-appinstaller-issues#trusted-certificates)
 
 ## Tech stack
 

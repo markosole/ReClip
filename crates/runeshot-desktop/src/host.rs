@@ -6,7 +6,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rune::{App, AppHandle, Pixels, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, WindowSpec};
+use rune::{
+    App, AppHandle, Pixels, Shortcut, ShortcutError, ShortcutId, Tray, TrayEvent, TrayIcon,
+    TrayItem, TraySpec, WindowSpec,
+};
 use runeshot_app::{
     DocumentGeneration, DocumentMetadata, DocumentOperationToken, DocumentRegistry,
     DocumentRenderSnapshot, DocumentRoute, DocumentRuntime, DocumentRuntimeSummary,
@@ -69,6 +72,27 @@ struct RuntimeHandles {
     overlays: Vec<OverlaySlot>,
     recording_controller: Option<rune::OverlayHandle<ControllerState>>,
     intent_sender: mpsc::Sender<UiIntent>,
+    capture_shortcut: Option<Arc<CaptureShortcut>>,
+}
+
+struct CaptureShortcut {
+    registration: Mutex<Option<ShortcutId>>,
+    tray: Arc<Mutex<Option<Tray>>>,
+}
+
+fn register_capture_shortcut(
+    main: &AppHandle<State>,
+    shortcut: Shortcut,
+) -> Result<ShortcutId, ShortcutError> {
+    main.register_shortcut(shortcut, |state, _| state.begin_capture())
+}
+
+fn capture_shortcut_error(shortcut: &str, error: &ShortcutError) -> String {
+    if *error == ShortcutError::Conflict {
+        format!("{shortcut} is already in use. Choose another capture shortcut.")
+    } else {
+        format!("Could not register capture shortcut {shortcut}: {error}")
+    }
 }
 
 struct CaptureSession {
@@ -366,7 +390,6 @@ pub fn run() {
                 .windowless()
                 .keep_running()
                 .release_gpu_when_closed()
-                .global_shortcut("ctrl+alt+s", |state, _| state.begin_capture())
                 .on_reopen(|state, _, _| {
                     state.begin_capture();
                     true
@@ -377,6 +400,32 @@ pub fn run() {
         }
         let main_handle = main.handle();
         main_handle.set_color_scheme(native_color_scheme(startup_preferences.appearance.theme));
+        let capture_shortcut = (!verification).then(|| {
+            let capture = Arc::new(CaptureShortcut {
+                registration: Mutex::new(None),
+                tray: tray.clone(),
+            });
+            let capture_on_start = capture.clone();
+            let app = main_handle.clone();
+            let saved = startup_preferences.capture.shortcut.clone();
+            main_handle.update(move |state, _| {
+                let result = saved.parse::<Shortcut>().and_then(|shortcut| {
+                    register_capture_shortcut(&app, shortcut.clone()).map(|id| (id, shortcut))
+                });
+                match result {
+                    Ok((id, shortcut)) => {
+                        *lock(&capture_on_start.registration) = Some(id);
+                        capture_on_start.update_tray(recording_available, &shortcut);
+                    }
+                    Err(error) => {
+                        let message = capture_shortcut_error(&saved, &error);
+                        eprintln!("ReClip: {message}");
+                        state.set_settings_status(Some(message));
+                    }
+                }
+            });
+            capture
+        });
 
         let mut overlay_slots = Vec::with_capacity(displays.len());
         for (index, display) in displays.iter().enumerate() {
@@ -408,6 +457,7 @@ pub fn run() {
             overlays: overlay_slots,
             recording_controller,
             intent_sender: intent_sender.clone(),
+            capture_shortcut,
         };
         spawn_worker(handles, intent_receiver, preferences, annotation_fixture);
         if !verification {
@@ -430,8 +480,8 @@ fn create_tray(
     recording_available: bool,
 ) -> Result<Tray, rune::TrayError> {
     let spec = TraySpec::new("runeshot", "ReClip", tray_icon())
-        .tooltip("ReClip (Ctrl+Alt+S)")
-        .menu(tray_menu(recording_available));
+        .tooltip("ReClip")
+        .menu(tray_menu(recording_available, None));
     Tray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => open_tray_menu(&main),
         TrayEvent::Menu(id) if id == "new" => {
@@ -478,8 +528,22 @@ fn recording_request() -> UiIntent {
     })
 }
 
-fn tray_menu(recording_available: bool) -> Vec<TrayItem> {
-    let mut items = vec![TrayItem::action("new", "New screenshot\tCtrl+Alt+S")];
+impl CaptureShortcut {
+    fn update_tray(&self, recording_available: bool, shortcut: &Shortcut) {
+        if let Some(tray) = lock(&self.tray).as_ref() {
+            let label = shortcut.keycaps().join("+");
+            tray.set_tooltip(format!("ReClip ({label})"));
+            tray.set_menu(tray_menu(recording_available, Some(&label)));
+        }
+    }
+}
+
+fn tray_menu(recording_available: bool, shortcut: Option<&str>) -> Vec<TrayItem> {
+    let screenshot = shortcut.map_or_else(
+        || "New screenshot".to_owned(),
+        |label| format!("New screenshot\t{label}"),
+    );
+    let mut items = vec![TrayItem::action("new", screenshot)];
     if recording_available {
         items.push(TrayItem::action("record", "Record video"));
     }
@@ -1961,8 +2025,57 @@ impl Worker {
         }
     }
 
+    fn save_capture_shortcut(&mut self, value: &str) -> Result<String, String> {
+        let capture = self
+            .handles
+            .capture_shortcut
+            .as_ref()
+            .ok_or_else(|| "Global shortcuts are unavailable in this session.".to_owned())?;
+        let shortcut = value
+            .parse::<Shortcut>()
+            .map_err(|error| capture_shortcut_error(value, &error))?;
+        let canonical = shortcut.to_string();
+        let label = shortcut.keycaps().join("+");
+        let current = &self.preferences.snapshot().capture.shortcut;
+        let changed = *current != canonical;
+        let previous = *lock(&capture.registration);
+        if previous.is_none() || current.parse::<Shortcut>().ok().as_ref() != Some(&shortcut) {
+            // Claim the new chord before releasing the old one, so a conflict leaves
+            // the active shortcut and saved preference intact.
+            let id = register_capture_shortcut(&self.handles.main, shortcut.clone())
+                .map_err(|error| capture_shortcut_error(&label, &error))?;
+            if let Some(previous) = previous
+                && let Err(error) = self.handles.main.unregister_shortcut(previous)
+            {
+                let _ = self.handles.main.unregister_shortcut(id);
+                return Err(format!(
+                    "Could not release the previous capture shortcut: {error}"
+                ));
+            }
+            *lock(&capture.registration) = Some(id);
+            capture.update_tray(self.handles.recording_controller.is_some(), &shortcut);
+        }
+        self.update_preferences(PreferenceChange::SetCaptureShortcut(canonical));
+        match self.preferences.flush_pending() {
+            Ok(false) if changed => Err(format!(
+                "{label} is active for this session. Settings are read-only."
+            )),
+            Ok(_) => Ok(format!("Capture shortcut saved: {label}")),
+            Err(error) => Err(format!(
+                "{label} is active. Could not save the capture shortcut: {error}"
+            )),
+        }
+    }
+
     fn handle_settings_intent(&mut self, intent: SettingsIntent) {
         match intent {
+            SettingsIntent::SaveCaptureShortcut {
+                document_id,
+                shortcut,
+            } => {
+                let result = self.save_capture_shortcut(&shortcut);
+                self.settings_status(document_id, result.unwrap_or_else(|error| error));
+            }
             SettingsIntent::OpenCaptureBorderSettings { document_id } => {
                 if let Err(error) = runeshot_platform_windows::open_capture_border_settings() {
                     self.settings_status(document_id, error.to_string());
@@ -2853,7 +2966,7 @@ mod tests {
 
     #[test]
     fn tray_keeps_both_workspace_directions_available() {
-        let menu = tray_menu(true);
+        let menu = tray_menu(true, Some("Ctrl+Alt+S"));
         for expected in ["workspace-standard", "workspace-expert"] {
             assert!(menu.iter().any(|item| matches!(
                 item,
@@ -2865,7 +2978,7 @@ mod tests {
     #[test]
     fn tray_recording_action_requires_a_controller_and_opens_a_video_region() {
         let has_video = |available| {
-            tray_menu(available).iter().any(
+            tray_menu(available, None).iter().any(
                 |item| matches!(item, TrayItem::Action { id, enabled: true, .. } if id == "record"),
             )
         };

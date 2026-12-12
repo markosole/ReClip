@@ -13,14 +13,44 @@ use super::{FlattenError, PixelFormat, PixelSurface, Rgba8, raster_bounds, rgba8
 /// Document-space paths and combined node opacity for an annotation.
 #[derive(Debug)]
 pub struct AnnotationPaths {
+    pub stroke: Option<AnnotationStroke>,
     pub layers: Vec<(Path, Rgba)>,
     pub opacity: f32,
+}
+
+#[derive(Debug)]
+pub struct AnnotationStroke {
+    pub start: DocumentPoint,
+    pub end: DocumentPoint,
+    pub style: StrokeStyle,
+    outline: Path,
+}
+
+impl AnnotationStroke {
+    fn new(
+        start: DocumentPoint,
+        end: DocumentPoint,
+        style: StrokeStyle,
+    ) -> Result<Self, FlattenError> {
+        let outline = outlined(&segment(start, end)?, &style, Transform2D::IDENTITY)?;
+        Ok(Self {
+            start,
+            end,
+            style,
+            outline,
+        })
+    }
 }
 
 impl AnnotationPaths {
     pub fn bounds(&self, world: Transform2D) -> Result<Option<DocumentRect>, FlattenError> {
         let mut bounds: Option<DocumentRect> = None;
-        for (path, color) in &self.layers {
+        let paths = self
+            .stroke
+            .iter()
+            .map(|stroke| (&stroke.outline, stroke.style.color))
+            .chain(self.layers.iter().map(|(path, color)| (path, *color)));
+        for (path, color) in paths {
             if self.opacity == 0.0 || color.alpha() == 0.0 {
                 continue;
             }
@@ -50,18 +80,19 @@ pub(super) fn annotation_paths_at(
     world: Transform2D,
 ) -> Result<Option<AnnotationPaths>, FlattenError> {
     let mut opacity = node.meta().opacity.get();
+    let mut stroke = None;
     let layers = match node.kind() {
         NodeKind::Line(line) if line.start != line.end => {
             let start = super::apply_transform(world, line.start)?;
             let end = super::apply_transform(world, line.end)?;
-            vec![(
-                outlined(&segment(start, end)?, &line.style, Transform2D::IDENTITY)?,
-                line.style.color,
-            )]
+            stroke = Some(AnnotationStroke::new(start, end, line.style.clone())?);
+            Vec::new()
         }
         NodeKind::Arrow(arrow) => {
             opacity *= arrow.line.style.color.alpha();
-            arrow_paths(&arrow.map_endpoints(world)?)?
+            let (shaft, heads) = arrow_paths(&arrow.map_endpoints(world)?)?;
+            stroke = shaft;
+            heads
         }
         NodeKind::Rectangle(node) => shape_paths(node, false, world)?,
         NodeKind::Ellipse(node) => shape_paths(node, true, world)?,
@@ -71,7 +102,11 @@ pub(super) fn annotation_paths_at(
             .collect::<Result<_, FlattenError>>()?,
         _ => return Ok(None),
     };
-    Ok(Some(AnnotationPaths { layers, opacity }))
+    Ok(Some(AnnotationPaths {
+        stroke,
+        layers,
+        opacity,
+    }))
 }
 
 fn transform_path(path: Path, world: Transform2D) -> Result<Path, FlattenError> {
@@ -517,10 +552,16 @@ pub(super) fn paint_annotation(
     };
     let mut meta = node.meta().clone();
     meta.opacity = runeshot_editor::Opacity::new(paths.opacity)?;
-    paint_layers(surface, paths.layers, document_to_surface, &meta)
+    let mut layers = paths.layers;
+    if let Some(stroke) = paths.stroke {
+        layers.insert(0, (stroke.outline, stroke.style.color));
+    }
+    paint_layers(surface, layers, document_to_surface, &meta)
 }
 
-fn arrow_paths(arrow: &ArrowNode) -> Result<Vec<(Path, Rgba)>, FlattenError> {
+fn arrow_paths(
+    arrow: &ArrowNode,
+) -> Result<(Option<AnnotationStroke>, Vec<(Path, Rgba)>), FlattenError> {
     let line = &arrow.line;
     let geometry = arrow.geometry()?;
     // Head contours and the shaft share a single color, including its alpha.
@@ -530,13 +571,15 @@ fn arrow_paths(arrow: &ArrowNode) -> Result<Vec<(Path, Rgba)>, FlattenError> {
         line.style.color.blue(),
         1.0,
     )?;
-    let mut paths = Vec::with_capacity(3);
-    if let Some((start, end)) = geometry.shaft {
-        paths.push((
-            outlined(&segment(start, end)?, &line.style, Transform2D::IDENTITY)?,
-            color,
-        ));
-    }
+    let shaft = geometry
+        .shaft
+        .map(|(start, end)| {
+            let mut style = line.style.clone();
+            style.color = color;
+            AnnotationStroke::new(start, end, style)
+        })
+        .transpose()?;
+    let mut paths = Vec::with_capacity(2);
     for head in geometry.markers.into_iter().flatten() {
         let mut head_path = PathBuilder::new();
         match head {
@@ -553,7 +596,7 @@ fn arrow_paths(arrow: &ArrowNode) -> Result<Vec<(Path, Rgba)>, FlattenError> {
         let path = head_path.finish().ok_or(FlattenError::InvalidTransform)?;
         paths.push((path, color));
     }
-    Ok(paths)
+    Ok((shaft, paths))
 }
 
 fn push_polygon(path: &mut PathBuilder, points: &[DocumentPoint]) -> Result<(), FlattenError> {

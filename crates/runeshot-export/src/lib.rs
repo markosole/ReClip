@@ -14,8 +14,9 @@ pub use flatten::{
 };
 
 pub use flatten::{
-    AnnotationPaths, FlattenError, FlattenOutput, RenderNotice, annotation_paths, flatten_document,
-    flatten_region_excluding, flatten_region_with_brush, paint_stroke, update_brush_tile,
+    AnnotationPaths, AnnotationStroke, FlattenError, FlattenOutput, RenderNotice, annotation_paths,
+    flatten_document, flatten_region_excluding, flatten_region_with_brush, paint_stroke,
+    update_brush_tile,
 };
 pub use jpeg_export::{JpegError, encode_jpeg};
 pub use png_export::{
