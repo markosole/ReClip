@@ -160,11 +160,12 @@ function Confirm-TestOutputProfile {
 }
 
 function New-CaptureFixture {
-    param([string]$Directory, [switch]$Animate)
+    param([string]$Directory, [switch]$Animate, [switch]$SecondaryDisplay)
     $title = 'ReClip QA ' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
     $script = Join-Path $PSScriptRoot 'Fixture.ps1'
     $flags = @('-NoProfile', '-STA', '-File', ('"{0}"' -f $script), '-Title', ('"{0}"' -f $title))
     if ($Animate) { $flags += '-Animate' }
+    if ($SecondaryDisplay) { $flags += '-SecondaryDisplay' }
     $app = Start-TestProcess (Get-Command powershell.exe -ErrorAction Stop).Source $flags (Join-Path $Directory 'fixture.log')
     try {
         $window = Wait-ForValue 'the owned capture fixture' {

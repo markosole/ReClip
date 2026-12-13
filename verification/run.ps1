@@ -15,9 +15,9 @@ $catalog = [ordered]@{
     workspace = 'Run the locked Rust workspace and all-target tests.'
     resize = 'Drag the native editor in both axes and sample its moving and settled client edge.'
     hover = 'Measure three consecutive visible button highlights before and after repeated drags.'
-    screenshot = 'Capture an owned window through the selector, save PNG, and verify its pixels.'
-    recording = 'Record an owned animated window, pause, resume, stop, and verify the silent MP4.'
-    editor = 'Operate Zoom in, Fit, and Layers through Windows UI Automation.'
+    screenshot = 'Capture an owned window, verify its clipboard image, and exercise the screenshot preview.'
+    recording = 'Record an owned animated window, drag the controls, pause, resume, stop, and verify the silent MP4.'
+    editor = 'Open a screenshot directly in the editor and operate Zoom in, Fit, and Layers.'
     annotations = 'Draw, erase, undo and redo a Pencil mark in a generated editor fixture, compare saved pixels, and export PNG and JPEG through the native file picker.'
     canvaslatency = 'Replay 120 Hz input in the native editor and measure frames and visible undo/redo where window readback is available.'
     canvaslatency4k = 'Run the native canvas latency case on a 3840x2160 image with 500 editable strokes.'
@@ -85,7 +85,7 @@ function Invoke-DesktopCase {
         $session = New-DesktopSession $release $Directory -Editor:$showEditor -AnnotationFixture:$usesDocumentFixture -StressCanvas:($Name -eq 'canvaslatency4k')
         if ($usesDocumentFixture -or $Name -in @('screenshot', 'recording')) { Confirm-TestOutputProfile $session }
         if (!$showEditor -and !$usesDocumentFixture) {
-            $fixture = New-CaptureFixture $Directory -Animate:($Name -eq 'recording')
+            $fixture = New-CaptureFixture $Directory -Animate:($Name -eq 'recording') -SecondaryDisplay:($Name -eq 'screenshot')
         }
         switch ($Name) {
             resize { Test-Resize $session }

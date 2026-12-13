@@ -24,6 +24,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
 mod annotation_tools;
+pub mod capture_preview;
 mod color_sampler;
 mod eraser_pointer;
 pub mod icons;
@@ -152,6 +153,10 @@ pub enum UiIntent {
     Recording {
         session_id: runeshot_domain::RecordingSessionId,
         intent: recording_controller::RecordingIntent,
+    },
+    CapturePreview {
+        id: capture_preview::PreviewId,
+        action: capture_preview::PreviewAction,
     },
     VideoPreview {
         window_id: u64,
@@ -629,9 +634,11 @@ pub struct State {
     settings_palette_editor: Option<settings::PaletteEditor>,
     settings_return_focus: Option<&'static str>,
     settings_smoothing_preview: Option<u8>,
+    settings_preview_duration: Option<u8>,
     settings_shortcut_draft: Option<rune::Shortcut>,
     settings_shortcut_recording: bool,
     settings_open: bool,
+    settings_multiple_displays: bool,
     export_dialog_open: bool,
     settings_preferences: UserPreferences,
     settings_microphones: Option<Result<Vec<MicrophoneOption>, String>>,
@@ -711,9 +718,11 @@ impl Default for State {
             settings_palette_editor: None,
             settings_return_focus: None,
             settings_smoothing_preview: None,
+            settings_preview_duration: None,
             settings_shortcut_draft: None,
             settings_shortcut_recording: false,
             settings_open: false,
+            settings_multiple_displays: false,
             export_dialog_open: false,
             settings_preferences: UserPreferences::default(),
             settings_microphones: None,
@@ -1560,15 +1569,20 @@ impl State {
         self.dismiss_transient_surfaces();
         self.settings_return_focus = None;
         self.settings_smoothing_preview = None;
+        self.settings_preview_duration = None;
         self.clear_shortcut_recording();
         self.settings_open = true;
-        self.request_settings_microphones();
+        self.request_settings_devices();
     }
 
-    fn request_settings_microphones(&mut self) {
-        self.send_intent(UiIntent::Settings(SettingsIntent::ListMicrophones {
+    fn request_settings_devices(&mut self) {
+        self.send_intent(UiIntent::Settings(SettingsIntent::ListDevices {
             document_id: self.document_id,
         }));
+    }
+
+    pub fn set_settings_multiple_displays(&mut self, multiple: bool) {
+        self.settings_multiple_displays = multiple;
     }
 
     pub fn set_settings_microphones(&mut self, microphones: Result<Vec<MicrophoneOption>, String>) {
@@ -1584,6 +1598,7 @@ impl State {
         self.settings_microphone_picker_open = false;
         self.settings_palette_editor = None;
         self.settings_smoothing_preview = None;
+        self.settings_preview_duration = None;
         self.clear_shortcut_recording();
         tx.focus(
             self.settings_return_focus.take().unwrap_or("app-settings"),
@@ -10149,6 +10164,26 @@ mod tests {
     include!("settings/palette_window_tests.rs");
 
     #[test]
+    fn preview_display_setting_requires_multiple_monitors() {
+        let mut state = State::production();
+        state.show_app_settings();
+        state.settings_page = settings::SettingsPage::Defaults;
+        let mut runtime = runtime_at(state, false, (1152.0, 860.0), 1.0);
+        settle(&mut runtime);
+        assert!(runtime.find("settings-preview-primary-display").is_none());
+        runtime.update(|state, _| state.set_settings_multiple_displays(true));
+        settle(&mut runtime);
+        click(&mut runtime, "settings-preview-primary-display");
+        assert_eq!(
+            runtime.state.settings_preferences.capture.preview_display,
+            runeshot_app::CapturePreviewDisplay::Primary
+        );
+        runtime.update(|state, _| state.set_settings_multiple_displays(false));
+        settle(&mut runtime);
+        assert!(runtime.find("settings-preview-primary-display").is_none());
+    }
+
+    #[test]
     fn settings_uses_live_choices_and_preserves_focus_and_capture_state_on_close() {
         let (sender, receiver) = mpsc::channel();
         let state = State::with_intent_sender(sender).with_recording_available();
@@ -10158,7 +10193,7 @@ mod tests {
         assert!(runtime.state.settings_open);
         assert_eq!(
             receiver.try_recv().unwrap(),
-            UiIntent::Settings(SettingsIntent::ListMicrophones { document_id: None }),
+            UiIntent::Settings(SettingsIntent::ListDevices { document_id: None }),
         );
         assert!(runtime.find("capture-controls").is_none());
         assert_checked(&runtime, "settings-screenshot-autosave", Some("False"));
@@ -10311,7 +10346,7 @@ mod tests {
         let mut runtime = runtime_at(state, true, (1200.0, 1600.0), 1.0);
         assert_eq!(
             receiver.try_recv().unwrap(),
-            UiIntent::Settings(SettingsIntent::ListMicrophones { document_id: None }),
+            UiIntent::Settings(SettingsIntent::ListDevices { document_id: None }),
         );
         click(&mut runtime, "settings-video");
         assert_checked(&runtime, "settings-microphone", Some("False"));
@@ -10390,7 +10425,7 @@ mod tests {
         click(&mut runtime, "settings-microphone-refresh");
         assert_eq!(
             receiver.try_recv().unwrap(),
-            UiIntent::Settings(SettingsIntent::ListMicrophones { document_id: None }),
+            UiIntent::Settings(SettingsIntent::ListDevices { document_id: None }),
         );
         runtime.update(|state, _| state.set_settings_microphones(Ok(Vec::new())));
         settle(&mut runtime);

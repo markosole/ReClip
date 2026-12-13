@@ -1,6 +1,7 @@
 //! Workflow for one Rune preview window and one video output job at a time.
 
-use std::io::ErrorKind;
+use std::collections::HashSet;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -9,8 +10,8 @@ use std::time::Duration;
 use rune::{App, AppHandle, WindowSpec};
 use runeshot_app::RecordingPreferences;
 use runeshot_platform_windows::{
-    copy_video_to_clipboard, pick_output_folder, reveal_recording, save_recording_copy,
-    trim_recording,
+    WindowsClipboard, copy_video_to_clipboard, pick_output_folder, reveal_recording,
+    save_recording_copy, trim_recording,
 };
 use runeshot_ui::video_preview::{
     PreviewAction, PreviewState, preview_closed, preview_spec, preview_visibility,
@@ -132,7 +133,8 @@ impl PreviewHost {
             rune::open_window(WindowSpec::from_app(
                 format!("recording-preview-{id}"),
                 editor,
-            ));
+            ))
+            .focus();
             let replaced = ready
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -304,7 +306,7 @@ fn process_job(
     stem: &str,
 ) -> Result<Option<File>, String> {
     match job {
-        Job::Copy => copy_recording(source)?,
+        Job::Copy => copy_recording(&source.path, source.durable)?,
         Job::Reveal => reveal_recording(&source.path)?,
         Job::Discard => remove_pending(&source.path)?,
         Job::Save => {
@@ -364,28 +366,102 @@ fn destination(folder: &Path, stem: &str) -> PathBuf {
     path
 }
 
+fn clipboard_cache_base() -> PathBuf {
+    crate::verification::test_profile().map_or_else(std::env::temp_dir, Path::to_path_buf)
+}
+
+fn clipboard_cache(base: &Path) -> PathBuf {
+    base.join("RuneShot").join("Clipboard")
+}
+
+pub(crate) fn cleanup_recording_clipboard() -> Result<(), String> {
+    let candidates =
+        cached_recordings(&clipboard_cache_base()).map_err(|error| error.to_string())?;
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    WindowsClipboard
+        .with_file_drop_paths(|paths| remove_unreferenced_recordings(&candidates, paths))
+        .map_err(|error| error.to_string())
+}
+
+fn cached_recordings(base: &Path) -> io::Result<Vec<PathBuf>> {
+    let cache = clipboard_cache(base);
+    let contents = match std::fs::read_dir(&cache) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let actual = cache.canonicalize()?;
+    let expected = clipboard_cache(&base.canonicalize()?);
+    if clipboard_path_key(&actual) != clipboard_path_key(&expected) {
+        return Err(io::Error::other(
+            "the recording clipboard cache is redirected",
+        ));
+    }
+
+    let mut candidates = Vec::new();
+    for entry in contents {
+        let entry = entry?;
+        let path = actual.join(entry.file_name());
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+            && entry.file_type()?.is_file()
+        {
+            candidates.push(path);
+        }
+    }
+    Ok(candidates)
+}
+
+fn remove_unreferenced_recordings(candidates: &[PathBuf], clipboard_paths: &[PathBuf]) {
+    let clipboard: HashSet<_> = clipboard_paths
+        .iter()
+        .map(|path| clipboard_path_key(path))
+        .collect();
+    for path in candidates {
+        if !clipboard.contains(&clipboard_path_key(path))
+            && let Err(error) = std::fs::remove_file(path)
+            && error.kind() != ErrorKind::NotFound
+        {
+            eprintln!(
+                "Could not delete stale recording clipboard file {}: {error}",
+                path.display()
+            );
+        }
+    }
+}
+
+fn clipboard_path_key(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('/', "\\").to_lowercase();
+    if let Some(unc) = path.strip_prefix(r"\\?\unc\") {
+        return format!(r"\\{unc}");
+    }
+    if let Some(dos) = path.strip_prefix(r"\\?\") {
+        return dos.to_owned();
+    }
+    path
+}
+
 // A Windows file clipboard holds paths. Keep an independent temporary link so a later
 // trim, save or discard can retire the pending source while paste still works.
-fn copy_recording(source: &File) -> Result<(), String> {
+pub(crate) fn copy_recording(source: &Path, durable: bool) -> Result<(), String> {
     static LAST_LINK: Mutex<Option<PathBuf>> = Mutex::new(None);
     let mut last = LAST_LINK.lock().unwrap_or_else(PoisonError::into_inner);
-    let link = if source.durable {
+    let link = if durable {
         None
     } else {
-        let cache = std::env::temp_dir().join("RuneShot").join("Clipboard");
+        let cache = clipboard_cache(&clipboard_cache_base());
         std::fs::create_dir_all(&cache).map_err(|error| error.to_string())?;
-        let name = source
-            .path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy();
+        let name = source.file_stem().unwrap_or_default().to_string_lossy();
         let path = destination(&cache, &name);
-        if std::fs::hard_link(&source.path, &path).is_err() {
-            save_recording_copy(&source.path, &path)?;
+        if std::fs::hard_link(source, &path).is_err() {
+            save_recording_copy(source, &path)?;
         }
         Some(path)
     };
-    let result = copy_video_to_clipboard(link.as_deref().unwrap_or(&source.path));
+    let result = copy_video_to_clipboard(link.as_deref().unwrap_or(source));
     if let Some(stale) = if result.is_ok() {
         std::mem::replace(&mut *last, link)
     } else {
@@ -427,6 +503,63 @@ fn remove_pending(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_cache_cleanup_keeps_current_paths_and_only_removes_stale_mp4_files() {
+        let base = std::env::temp_dir().join(format!(
+            "reclip-clipboard-cache-{}",
+            runeshot_domain::RecordingSessionId::new()
+        ));
+        let cache = clipboard_cache(&base);
+        let nested = cache.join("other");
+        std::fs::create_dir_all(&nested).unwrap();
+        let current = cache.join("ReClip-current.mp4");
+        let also_current = cache.join("ReClip-also-current.mp4");
+        let stale = cache.join("ReClip-stale.MP4");
+        let unrelated = cache.join("note.txt");
+        let nested_file = nested.join("recording.mp4");
+        let saved_recording = base.join("saved.mp4");
+        for path in [
+            &current,
+            &also_current,
+            &stale,
+            &unrelated,
+            &nested_file,
+            &saved_recording,
+        ] {
+            std::fs::write(path, b"recording contents").unwrap();
+        }
+
+        let candidates = cached_recordings(&base).unwrap();
+        assert_eq!(candidates.len(), 3);
+        // A Windows file drop can use an ordinary DOS path while read_dir returns a
+        // canonical verbatim path. Different casing still names the same recording.
+        let active_paths = [
+            PathBuf::from(clipboard_path_key(&current.canonicalize().unwrap())),
+            also_current.canonicalize().unwrap(),
+            saved_recording.clone(),
+        ];
+        remove_unreferenced_recordings(&candidates, &active_paths);
+        assert!(!stale.exists());
+        for path in [
+            &current,
+            &also_current,
+            &unrelated,
+            &nested_file,
+            &saved_recording,
+        ] {
+            assert_eq!(std::fs::read(path).unwrap(), b"recording contents");
+        }
+
+        remove_unreferenced_recordings(&cached_recordings(&base).unwrap(), &[]);
+        assert!(!current.exists() && !also_current.exists());
+        for path in [&unrelated, &nested_file, &saved_recording] {
+            std::fs::remove_file(path).unwrap();
+        }
+        for path in [&nested, &cache, &base.join("RuneShot"), &base] {
+            std::fs::remove_dir(path).unwrap();
+        }
+    }
 
     #[test]
     fn closing_keeps_pending_file_and_ignores_stale_window_intents() {

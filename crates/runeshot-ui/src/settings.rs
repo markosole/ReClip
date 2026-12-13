@@ -6,9 +6,10 @@ mod color_palette;
 pub(super) use color_palette::PaletteEditor;
 
 use runeshot_app::{
-    CaptureMediaPreference, CaptureTargetPreference, DrawingToolBehavior, ImageCompression,
-    ImageFormat, RecordingCodec, RecordingEncoder, RecordingFrameRate, RecordingPreferences,
-    RecordingQuality,
+    CAPTURE_PREVIEW_MAX_SECONDS, CAPTURE_PREVIEW_MIN_SECONDS, CaptureFollowUp,
+    CaptureMediaPreference, CapturePreviewDisplay, CaptureTargetPreference, DrawingToolBehavior,
+    ImageCompression, ImageFormat, RecordingCodec, RecordingEncoder, RecordingFrameRate,
+    RecordingPreferences, RecordingQuality,
 };
 use runeshot_domain::DocumentId;
 
@@ -37,7 +38,7 @@ pub enum SettingsIntent {
         document_id: Option<DocumentId>,
         shortcut: String,
     },
-    ListMicrophones {
+    ListDevices {
         document_id: Option<DocumentId>,
     },
     OpenCaptureBorderSettings {
@@ -362,7 +363,7 @@ impl SettingsLayout<'_> {
         col().gap(1.0).child(row).child(
             body.child(
                 self.labeled_control("settings-microphone-refresh", "Refresh devices")
-                    .on_press(State::request_settings_microphones),
+                    .on_press(State::request_settings_devices),
             ),
         )
     }
@@ -592,6 +593,7 @@ fn sidebar(layout: SettingsLayout<'_>, current: SettingsPage, width: f32, compac
                             if state.settings_page != page {
                                 state.settings_palette_editor = None;
                                 state.settings_smoothing_preview = None;
+                                state.settings_preview_duration = None;
                                 state.clear_shortcut_recording();
                                 state.settings_page = page;
                                 tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
@@ -1014,64 +1016,239 @@ fn defaults(ui: SettingsLayout, state: &State) -> El {
         CaptureTargetPreference::FullDesktop => CaptureTargetPreference::Display,
         current => current,
     };
-    ui.section(
-        "Capture",
-        Icon::Region,
+    let mut capture = vec![
+        ui.setting(
+            "Default capture type",
+            None,
+            ui.choices(
+                "Default capture type",
+                preferences.default_media,
+                &[
+                    (
+                        "settings-default-image",
+                        "Screenshot",
+                        CaptureMediaPreference::Image,
+                    ),
+                    (
+                        "settings-default-video",
+                        "Recording",
+                        CaptureMediaPreference::Video,
+                    ),
+                ],
+                PreferenceChange::SetDefaultMedia,
+            ),
+        ),
+        ui.setting(
+            "Default capture area",
+            None,
+            ui.choices(
+                "Default capture area",
+                target,
+                &[
+                    (
+                        "settings-default-region",
+                        "Region",
+                        CaptureTargetPreference::Region,
+                    ),
+                    (
+                        "settings-default-window",
+                        "Window",
+                        CaptureTargetPreference::Window,
+                    ),
+                    (
+                        "settings-default-display",
+                        "Display",
+                        CaptureTargetPreference::Display,
+                    ),
+                ],
+                PreferenceChange::SetDefaultTarget,
+            ),
+        ),
+        ui.setting(
+            "New capture shortcut",
+            Some("Select the shortcut, press a new key combination, then Save."),
+            capture_shortcut(ui, state, &preferences.shortcut),
+        ),
+    ];
+    if preferences.screenshot_follow_up == CaptureFollowUp::Preview
+        || preferences.recording_follow_up == CaptureFollowUp::Preview
+    {
+        capture.push(ui.setting(
+            "Preview duration",
+            Some("Applies to screenshot and recording previews."),
+            preview_duration_control(ui.palette, state),
+        ));
+    }
+    if state.settings_multiple_displays {
+        capture.push(ui.setting(
+            "Preview display",
+            Some("Applies to screenshot and recording previews."),
+            ui.choices(
+                "Preview display",
+                preferences.preview_display,
+                &[
+                    (
+                        "settings-preview-capture-display",
+                        "Capture display",
+                        CapturePreviewDisplay::CaptureDisplay,
+                    ),
+                    (
+                        "settings-preview-primary-display",
+                        "Primary display",
+                        CapturePreviewDisplay::Primary,
+                    ),
+                ],
+                PreferenceChange::SetCapturePreviewDisplay,
+            ),
+        ));
+    }
+
+    let screenshots = ui.section(
+        "Screenshot feedback",
+        Icon::Capture,
         [
             ui.setting(
-                "Default capture type",
+                "After a screenshot",
                 None,
                 ui.choices(
-                    "Default capture type",
-                    preferences.default_media,
+                    "After a screenshot",
+                    preferences.screenshot_follow_up,
                     &[
                         (
-                            "settings-default-image",
-                            "Screenshot",
-                            CaptureMediaPreference::Image,
+                            "settings-screenshot-preview",
+                            "Show preview",
+                            CaptureFollowUp::Preview,
                         ),
                         (
-                            "settings-default-video",
-                            "Recording",
-                            CaptureMediaPreference::Video,
+                            "settings-screenshot-editor",
+                            "Open editor",
+                            CaptureFollowUp::Editor,
+                        ),
+                        (
+                            "settings-screenshot-none",
+                            "No feedback",
+                            CaptureFollowUp::None,
                         ),
                     ],
-                    PreferenceChange::SetDefaultMedia,
+                    PreferenceChange::SetScreenshotFollowUp,
                 ),
             ),
             ui.setting(
-                "Default capture area",
+                "Copy screenshots to clipboard",
                 None,
-                ui.choices(
-                    "Default capture area",
-                    target,
-                    &[
-                        (
-                            "settings-default-region",
-                            "Region",
-                            CaptureTargetPreference::Region,
-                        ),
-                        (
-                            "settings-default-window",
-                            "Window",
-                            CaptureTargetPreference::Window,
-                        ),
-                        (
-                            "settings-default-display",
-                            "Display",
-                            CaptureTargetPreference::Display,
-                        ),
-                    ],
-                    PreferenceChange::SetDefaultTarget,
+                ui.toggle(
+                    "settings-screenshot-copy",
+                    "Copy screenshots to clipboard",
+                    preferences.copy_screenshot,
+                    PreferenceChange::SetCopyScreenshot,
                 ),
             ),
             ui.setting(
-                "New capture shortcut",
-                Some("Select the shortcut, press a new key combination, then Save."),
-                capture_shortcut(ui, state, &preferences.shortcut),
+                "Screenshot notification sound",
+                None,
+                ui.toggle(
+                    "settings-screenshot-sound",
+                    "Screenshot notification sound",
+                    preferences.screenshot_sound,
+                    PreferenceChange::SetScreenshotSound,
+                ),
             ),
         ],
-    )
+    );
+    let recordings = ui.section(
+        "Recording feedback",
+        Icon::Video,
+        [
+            ui.setting(
+                "After a recording",
+                None,
+                ui.choices(
+                    "After a recording",
+                    preferences.recording_follow_up,
+                    &[
+                        (
+                            "settings-recording-preview",
+                            "Show preview",
+                            CaptureFollowUp::Preview,
+                        ),
+                        (
+                            "settings-recording-editor",
+                            "Open editor",
+                            CaptureFollowUp::Editor,
+                        ),
+                        (
+                            "settings-recording-none",
+                            "No feedback",
+                            CaptureFollowUp::None,
+                        ),
+                    ],
+                    PreferenceChange::SetRecordingFollowUp,
+                ),
+            ),
+            ui.setting(
+                "Copy recordings to clipboard",
+                Some("Paste the completed video as an MP4 file."),
+                ui.toggle(
+                    "settings-recording-copy",
+                    "Copy recordings to clipboard",
+                    preferences.copy_recording,
+                    PreferenceChange::SetCopyRecording,
+                ),
+            ),
+            ui.setting(
+                "Recording notification sound",
+                None,
+                ui.toggle(
+                    "settings-recording-sound",
+                    "Recording notification sound",
+                    preferences.recording_sound,
+                    PreferenceChange::SetRecordingSound,
+                ),
+            ),
+        ],
+    );
+    col()
+        .gap(16.0)
+        .child(ui.section("Capture", Icon::Region, capture))
+        .child(screenshots)
+        .child(recordings)
+}
+
+fn preview_duration_control(palette: &Palette, state: &State) -> El {
+    let value = state
+        .settings_preview_duration
+        .unwrap_or(state.settings_preferences.capture.preview_seconds);
+    col()
+        .w_full()
+        .max_w(220.0)
+        .gap(3.0)
+        .child(
+            row().w_full().justify_end().child(
+                text(format!("{value} s"))
+                    .font(palette.label())
+                    .a11y_hidden(),
+            ),
+        )
+        .child(value_slider(
+            palette,
+            SliderSpec {
+                key: "settings-preview-duration",
+                label: "Preview duration in seconds",
+                min: CAPTURE_PREVIEW_MIN_SECONDS,
+                max: CAPTURE_PREVIEW_MAX_SECONDS,
+            },
+            f32::from(value),
+            |state, edit| match edit {
+                SliderEdit::Begin(value) | SliderEdit::Preview(value) => {
+                    state.settings_preview_duration = Some(value);
+                }
+                SliderEdit::Cancel => state.settings_preview_duration = None,
+                SliderEdit::Finish(value) | SliderEdit::Commit(value) => {
+                    state.settings_preview_duration = None;
+                    state.change_app_setting(PreferenceChange::SetCapturePreviewSeconds(value));
+                }
+            },
+        ))
 }
 
 fn appearance(ui: SettingsLayout, state: &State) -> El {

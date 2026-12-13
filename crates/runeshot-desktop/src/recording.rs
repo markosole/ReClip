@@ -57,6 +57,7 @@ pub(crate) enum RecordingUpdate {
 
 pub(crate) struct RecordingSession {
     pub(crate) id: RecordingSessionId,
+    pub(crate) capture_display: rune::DisplayTarget,
     backend: Option<Backend>,
     lifecycle: RecordingStateMachine,
     countdown: Option<CountdownDuration>,
@@ -76,6 +77,7 @@ impl RecordingSession {
         snapshot: WindowsInventorySnapshot,
         target: CaptureTarget,
         outline_bounds: PhysicalRect,
+        capture_display: rune::DisplayTarget,
         countdown_seconds: u8,
         preferences: &RecordingPreferences,
         now: Instant,
@@ -105,6 +107,7 @@ impl RecordingSession {
         };
         Ok(Self {
             id,
+            capture_display,
             backend: Some(Backend::Waiting(Box::new(request))),
             lifecycle: RecordingStateMachine::new(),
             countdown,
@@ -466,6 +469,7 @@ mod tests {
     fn simulated_session(now: Instant) -> RecordingSession {
         RecordingSession {
             id: RecordingSessionId::new(),
+            capture_display: rune::DisplayTarget::Primary,
             backend: None,
             lifecycle: RecordingStateMachine::new(),
             countdown: None,

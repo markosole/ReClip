@@ -7,21 +7,25 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rune::{
-    App, AppHandle, Pixels, Shortcut, ShortcutError, ShortcutId, Tray, TrayEvent, TrayIcon,
-    TrayItem, TraySpec, WindowSpec,
+    App, AppHandle, DisplayTarget, Pixels, Shortcut, ShortcutError, ShortcutId, Tray, TrayEvent,
+    TrayIcon, TrayItem, TraySpec, WindowSpec,
 };
 use runeshot_app::{
-    DocumentGeneration, DocumentMetadata, DocumentOperationToken, DocumentRegistry,
-    DocumentRenderSnapshot, DocumentRoute, DocumentRuntime, DocumentRuntimeSummary,
-    EditorWorkspaceMode, ExportArtifactId, PreferenceChange, ScreenshotPreferences,
-    ThemePreference,
+    CaptureFollowUp, CapturePreviewDisplay, DocumentGeneration, DocumentMetadata,
+    DocumentOperationToken, DocumentRegistry, DocumentRenderSnapshot, DocumentRoute,
+    DocumentRuntime, DocumentRuntimeSummary, EditorWorkspaceMode, ExportArtifactId,
+    PreferenceChange, ScreenshotPreferences, ThemePreference,
 };
 use runeshot_capture::{CaptureTarget, DisplayId, PhysicalRect, WindowId};
 use runeshot_domain::{DipRect, DocumentId, DocumentSize, RecordingSessionId};
 use runeshot_export::{FlattenOutput, PixelFormat, PixelSurface};
 use runeshot_platform_windows::{
     DisplayInfo, WindowsInventory, WindowsInventoryProvider, WindowsInventorySnapshot,
-    WindowsStillCapture, capture_desktop_rect, flush_desktop_composition,
+    WindowsStillCapture, capture_desktop_rect, flush_desktop_composition, has_multiple_displays,
+    play_capture_notification, recording_thumbnail,
+};
+use runeshot_ui::capture_preview::{
+    PreviewAction, PreviewId, PreviewState, THUMBNAIL_SIZE, configured_preview,
 };
 use runeshot_ui::overlay_spike::{
     FrozenWindowMetadata, OverlayDisplay, OverlayIntent, OverlayMode, OverlayState,
@@ -36,8 +40,8 @@ use runeshot_ui::{
 };
 
 use crate::document_output::{
-    DocumentOutputCoordinator, ImageSave, OutputCompletion, PendingOutputLimits,
-    WindowsDocumentOutputPublisher, preview_notice_warning,
+    DocumentOutputCoordinator, DocumentOutputPublisher, ImageSave, OutputCompletion,
+    PendingOutputLimits, WindowsDocumentOutputPublisher, clipboard_image, preview_notice_warning,
 };
 use crate::preferences::{PreferenceBroker, SettingsStore};
 use crate::recording::{ControllerAvailability, RecordingSession, RecordingUpdate};
@@ -70,6 +74,7 @@ struct OverlaySlot {
 struct RuntimeHandles {
     main: AppHandle<State>,
     overlays: Vec<OverlaySlot>,
+    capture_preview: rune::OverlayHandle<PreviewState>,
     recording_controller: Option<rune::OverlayHandle<ControllerState>>,
     intent_sender: mpsc::Sender<UiIntent>,
     capture_shortcut: Option<Arc<CaptureShortcut>>,
@@ -223,9 +228,10 @@ struct Worker {
     inventory: WindowsInventoryProvider,
     capture: WindowsStillCapture,
     session: Option<CaptureSession>,
+    capture_preview: Option<PendingCapturePreview>,
     recording: Option<RecordingSession>,
     recording_preview: crate::video_preview::PreviewHost,
-    queued_recording_preview: Option<(PathBuf, bool)>,
+    queued_recording_preview: Option<CompletedRecording>,
     quitting: bool,
     document_apps: HashMap<DocumentId, AppHandle<State>>,
     document_registry: DocumentRegistry,
@@ -250,8 +256,45 @@ struct Worker {
 struct DocumentReady {
     id: DocumentId,
     app: AppHandle<State>,
-    original: Option<runeshot_app::CanonicalBackground>,
-    autosave_error: Option<String>,
+}
+
+struct CapturedScreenshot {
+    id: DocumentId,
+    surface: PixelSurface,
+    output: ScreenshotOutput,
+}
+
+struct ScreenshotOutput {
+    status: String,
+    autosave: Option<CaptureAutosave>,
+}
+
+struct CompletedRecording {
+    id: RecordingSessionId,
+    capture_display: DisplayTarget,
+    path: PathBuf,
+    auto_saved: bool,
+    status: &'static str,
+    follow_up: CaptureFollowUp,
+}
+
+enum PreviewCapture {
+    Screenshot(CapturedScreenshot),
+    Recording(CompletedRecording),
+}
+
+impl PreviewCapture {
+    fn id(&self) -> PreviewId {
+        match self {
+            Self::Screenshot(capture) => PreviewId::Screenshot(capture.id),
+            Self::Recording(capture) => PreviewId::Recording(capture.id),
+        }
+    }
+}
+
+struct PendingCapturePreview {
+    capture: PreviewCapture,
+    expires_at: Instant,
 }
 
 struct CaptureAutosave {
@@ -450,16 +493,31 @@ pub fn run() {
             )
         });
 
+        let capture_preview = main.overlay(
+            configured_preview(),
+            PreviewState::new(
+                intent_sender.clone(),
+                ui_theme(startup_preferences.appearance.theme),
+            ),
+        );
+
         let windows = vec![WindowSpec::from_app("runeshot-main", main).boxed()];
 
         let handles = RuntimeHandles {
             main: main_handle.clone(),
             overlays: overlay_slots,
+            capture_preview,
             recording_controller,
             intent_sender: intent_sender.clone(),
             capture_shortcut,
         };
-        spawn_worker(handles, intent_receiver, preferences, annotation_fixture);
+        spawn_worker(
+            handles,
+            intent_receiver,
+            preferences,
+            annotation_fixture,
+            !verification || crate::verification::test_profile().is_some(),
+        );
         if !verification {
             match create_tray(main_handle, intent_sender, recording_available) {
                 Ok(value) => *lock(&tray) = Some(value),
@@ -573,11 +631,17 @@ fn spawn_worker(
     receiver: mpsc::Receiver<UiIntent>,
     preferences: PreferenceBroker<SettingsStore>,
     annotation_fixture: bool,
+    clean_recording_clipboard: bool,
 ) {
     let error_main = handles.main.clone();
     if let Err(error) = std::thread::Builder::new()
         .name("runeshot-desktop-workflow".to_owned())
         .spawn(move || {
+            if clean_recording_clipboard
+                && let Err(error) = crate::video_preview::cleanup_recording_clipboard()
+            {
+                eprintln!("ReClip could not clean its recording clipboard cache: {error}");
+            }
             let (document_ready_sender, document_ready_receiver) = mpsc::channel();
             let (document_render_sender, document_render_receiver) =
                 mpsc::sync_channel(DOCUMENT_RENDER_MAX_ITEMS);
@@ -596,6 +660,7 @@ fn spawn_worker(
                 inventory: WindowsInventoryProvider::new(),
                 capture: WindowsStillCapture::default().with_cursor_visible(false),
                 session: None,
+                capture_preview: None,
                 recording: None,
                 recording_preview: crate::video_preview::PreviewHost::default(),
                 queued_recording_preview: None,
@@ -652,9 +717,13 @@ fn spawn_worker(
                     )
                     .map_err(|e| e.to_string())
                     .and_then(|render| rune_pixels_owned(render.surface))
-                    .and_then(|pixels| worker.open_prepared_document(runtime, pixels))
+                    .and_then(|pixels| worker.open_prepared_document(runtime, pixels, None))
                 } else {
-                    worker.open_document(runeshot_ui::verification_ink_surface())
+                    worker.open_document(
+                        DocumentId::new(),
+                        runeshot_ui::verification_ink_surface(),
+                        None,
+                    )
                 };
                 if let Err(error) = result {
                     eprintln!("Could not open annotation verification document: {error}");
@@ -682,6 +751,11 @@ impl Worker {
                         .as_ref()
                         .map(|active| active.time_until_poll(now)),
                 )
+                .chain(
+                    self.capture_preview
+                        .as_ref()
+                        .map(|preview| preview.expires_at.saturating_duration_since(now)),
+                )
                 .min();
             let intent = if let Some(timeout) = timeout {
                 match receiver.recv_timeout(timeout) {
@@ -703,6 +777,13 @@ impl Worker {
                 }
             }
             let now = Instant::now();
+            if self
+                .capture_preview
+                .as_ref()
+                .is_some_and(|preview| now >= preview.expires_at)
+            {
+                let _ = self.take_capture_preview();
+            }
             if self.quitting {
                 self.cancel_recording_for_shutdown(now);
             }
@@ -710,9 +791,9 @@ impl Worker {
             if !self.quitting
                 && self.session.is_none()
                 && self.recording.is_none()
-                && let Some((path, auto_saved)) = self.queued_recording_preview.take()
+                && let Some(recording) = self.queued_recording_preview.take()
             {
-                self.open_recording_preview(path, auto_saved);
+                self.deliver_recording_feedback(recording);
             }
             if self.quitting && self.recording.is_none() && !self.recording_preview.is_busy() {
                 break;
@@ -724,6 +805,7 @@ impl Worker {
                 eprintln!("{message}");
             }
         }
+        let _ = self.take_capture_preview();
         self.drain_document_handles();
         for id in self.autosaved_documents.keys().copied().collect::<Vec<_>>() {
             self.flush_capture_edit(id, None);
@@ -788,6 +870,7 @@ impl Worker {
                 Ok(())
             }
             UiIntent::Overlay(intent) => self.dispatch_overlay_intent(intent),
+            UiIntent::CapturePreview { id, action } => self.handle_capture_preview(id, action),
             UiIntent::Recording { session_id, intent } => {
                 self.handle_recording_intent(session_id, intent)
             }
@@ -962,6 +1045,7 @@ impl Worker {
             return Err("Video capture is unavailable on this desktop.".to_owned());
         }
         let countdown_seconds = if countdown_enabled { 3 } else { 0 };
+        let _ = self.take_capture_preview();
         // After a long idle, prepare the renderer while the broker enumerates the desktop.
         #[cfg(windows)]
         warm_selector_gpu();
@@ -1069,7 +1153,19 @@ impl Worker {
             }
             CaptureSelection::Region(bounds) => Self::capture_region(&session.inventory, bounds)?,
         };
-        self.open_document(surface)
+        let capture_display = screenshot_display(selection, session.inventory.inventory())
+            .and_then(|display| self.display_slot(display))
+            .map_or(DisplayTarget::Primary, |slot| {
+                display_target(&slot.native_display)
+            });
+        self.deliver_screenshot(surface, capture_display)
+    }
+
+    fn display_slot(&self, display: &DisplayInfo) -> Option<&OverlaySlot> {
+        self.handles
+            .overlays
+            .iter()
+            .find(|slot| physical_rect(slot.display.bounds()).ok() == Some(display.bounds))
     }
 
     fn cancel_capture(&mut self) {
@@ -1141,25 +1237,18 @@ impl Worker {
             .as_ref()
             .ok_or_else(|| "Video capture is unavailable on this desktop.".to_owned())?;
         let (target, display, region) = recording_target(selection, inventory.inventory())?;
-        let display_slot = self
-            .handles
-            .overlays
-            .iter()
-            .find(|slot| physical_rect(slot.display.bounds()).ok() == Some(display.bounds))
-            .ok_or_else(|| {
-                "The recording display changed before recording could start.".to_owned()
-            })?;
+        let display_slot = self.display_slot(display).ok_or_else(|| {
+            "The recording display changed before recording could start.".to_owned()
+        })?;
         let native_display = &display_slot.native_display;
         let placement = controller_placement(native_display, display.work_area.map(document_rect));
-        let display = native_display
-            .id
-            .clone()
-            .map_or(rune::DisplayTarget::Primary, rune::DisplayTarget::Id);
+        let display = display_target(native_display);
 
         let recording = RecordingSession::new(
             inventory,
             target,
             region,
+            display.clone(),
             countdown_seconds,
             &self.preferences.snapshot().recording,
             Instant::now(),
@@ -1252,6 +1341,7 @@ impl Worker {
             return;
         }
 
+        let capture_display = active.capture_display.clone();
         self.recording = None;
         if let Some(controller) = &self.handles.recording_controller {
             controller.update(|state, _| state.clear());
@@ -1268,11 +1358,7 @@ impl Worker {
         }
         match update {
             RecordingUpdate::Finished { path, auto_saved } => {
-                if let Some((pending, false)) =
-                    self.queued_recording_preview.replace((path, auto_saved))
-                {
-                    eprintln!("Unsaved recording retained at {}", pending.display());
-                }
+                self.complete_recording(session_id, path, auto_saved, capture_display);
             }
             RecordingUpdate::Cancelled => {
                 self.show_recording_result("Recording discarded".to_owned());
@@ -1282,11 +1368,88 @@ impl Worker {
         }
     }
 
-    fn open_recording_preview(&mut self, path: PathBuf, auto_saved: bool) {
-        let mut message = if auto_saved {
-            format!("Recording saved to {}", path.display())
+    fn complete_recording(
+        &mut self,
+        id: RecordingSessionId,
+        path: PathBuf,
+        auto_saved: bool,
+        capture_display: DisplayTarget,
+    ) {
+        let preferences = &self.preferences.snapshot().capture;
+        if preferences.recording_sound {
+            play_capture_notification();
+        }
+        let status = if preferences.copy_recording {
+            match crate::video_preview::copy_recording(&path, auto_saved) {
+                Ok(()) => "Copied video to clipboard",
+                Err(error) => {
+                    eprintln!("ReClip recording clipboard copy failed: {error}");
+                    "Could not copy video to clipboard"
+                }
+            }
+        } else if auto_saved {
+            "Recording saved"
         } else {
-            "Recording ready for preview and manual save".to_owned()
+            "Recording ready"
+        };
+        let follow_up = preferences.recording_follow_up;
+        if follow_up == CaptureFollowUp::None {
+            return;
+        }
+        let recording = CompletedRecording {
+            id,
+            capture_display,
+            path,
+            auto_saved,
+            status,
+            follow_up,
+        };
+        if let Some(previous) = self.queued_recording_preview.replace(recording)
+            && !previous.auto_saved
+        {
+            eprintln!("Unsaved recording retained at {}", previous.path.display());
+        }
+    }
+
+    fn deliver_recording_feedback(&mut self, recording: CompletedRecording) {
+        match recording.follow_up {
+            CaptureFollowUp::Preview => {
+                let thumbnail = match recording_thumbnail(&recording.path, THUMBNAIL_SIZE) {
+                    Ok(frame) => {
+                        let pixels = Pixels::new();
+                        pixels.set(frame.width, frame.height, frame.rgba);
+                        Some(pixels)
+                    }
+                    Err(error) => {
+                        eprintln!("ReClip recording thumbnail failed: {error}");
+                        None
+                    }
+                };
+                let status = recording.status;
+                let capture_display = recording.capture_display.clone();
+                self.show_capture_preview(
+                    PreviewCapture::Recording(recording),
+                    thumbnail,
+                    status.to_owned(),
+                    capture_display,
+                );
+            }
+            CaptureFollowUp::Editor => self.open_recording_preview(recording),
+            CaptureFollowUp::None => {}
+        }
+    }
+
+    fn open_recording_preview(&mut self, recording: CompletedRecording) {
+        let CompletedRecording {
+            path,
+            auto_saved,
+            status,
+            ..
+        } = recording;
+        let mut message = if auto_saved {
+            format!("{status}. Saved to {}", path.display())
+        } else {
+            status.to_owned()
         };
         let theme = ui_theme(self.preferences.snapshot().appearance.theme);
         if let Some(pending_file) = self.recording_preview.open(
@@ -1372,19 +1535,154 @@ impl Worker {
         compose_selection(&borrowed, bounds).map_err(|error| error.to_string())
     }
 
-    fn open_document(&mut self, surface: PixelSurface) -> Result<(), String> {
+    fn deliver_screenshot(
+        &mut self,
+        surface: PixelSurface,
+        capture_display: DisplayTarget,
+    ) -> Result<(), String> {
+        let preferences = self.preferences.snapshot();
+        if preferences.capture.screenshot_sound {
+            play_capture_notification();
+        }
+        let clipboard_status = if preferences.capture.copy_screenshot {
+            match clipboard_image(surface.clone())
+                .and_then(|image| self.output_publisher.publish_clipboard(&image))
+            {
+                Ok(()) => "Copied image to clipboard",
+                Err(error) => {
+                    eprintln!("ReClip screenshot clipboard copy failed: {error}");
+                    "Could not copy image to clipboard"
+                }
+            }
+        } else {
+            "Screenshot captured"
+        };
+        let mut autosave = None;
+        let saved = preferences.screenshot.auto_save.then(|| {
+            let output = screenshot_save(&preferences.screenshot, "Screenshot")?;
+            let result = output.publish(&surface);
+            autosave = Some(CaptureAutosave {
+                output,
+                edits: AutosaveEdits::default(),
+            });
+            result
+        });
+        let (status, preview_status) = match saved {
+            Some(Ok(path)) => (
+                format!("{clipboard_status}. Saved {}", path.display()),
+                clipboard_status,
+            ),
+            Some(Err(error)) => {
+                eprintln!("ReClip screenshot autosave failed: {error}");
+                (
+                    format!("{clipboard_status}. Screenshot autosave failed: {error}"),
+                    "Screenshot autosave failed",
+                )
+            }
+            None => (clipboard_status.to_owned(), clipboard_status),
+        };
+
+        let id = DocumentId::new();
+        let output = ScreenshotOutput { status, autosave };
+        match preferences.capture.screenshot_follow_up {
+            CaptureFollowUp::Editor => self.open_document(id, surface, Some(output)),
+            CaptureFollowUp::Preview => {
+                let thumbnail = screenshot_thumbnail(&surface)?;
+                self.show_capture_preview(
+                    PreviewCapture::Screenshot(CapturedScreenshot {
+                        id,
+                        surface,
+                        output,
+                    }),
+                    Some(thumbnail),
+                    preview_status.to_owned(),
+                    capture_display,
+                );
+                Ok(())
+            }
+            CaptureFollowUp::None => Ok(()),
+        }
+    }
+
+    fn show_capture_preview(
+        &mut self,
+        capture: PreviewCapture,
+        thumbnail: Option<Pixels>,
+        status: String,
+        capture_display: DisplayTarget,
+    ) {
+        let id = capture.id();
+        let preferences = &self.preferences.snapshot().capture;
+        let duration = Duration::from_secs(u64::from(preferences.preview_seconds));
+        let display = match preferences.preview_display {
+            CapturePreviewDisplay::CaptureDisplay => capture_display,
+            CapturePreviewDisplay::Primary => DisplayTarget::Primary,
+        };
+        let overlay = &self.handles.capture_preview;
+        overlay.set_display(display);
+        overlay.update(move |state, _| state.show(id, thumbnail, status));
+        self.capture_preview = Some(PendingCapturePreview {
+            capture,
+            expires_at: Instant::now() + duration,
+        });
+        overlay.show();
+    }
+
+    fn take_capture_preview(&mut self) -> Option<PreviewCapture> {
+        let preview = self.capture_preview.take()?;
+        self.handles.capture_preview.hide();
+        self.handles
+            .capture_preview
+            .update(|state, _| state.clear());
+        Some(preview.capture)
+    }
+
+    fn handle_capture_preview(
+        &mut self,
+        id: PreviewId,
+        action: PreviewAction,
+    ) -> Result<(), String> {
+        if self
+            .capture_preview
+            .as_ref()
+            .is_none_or(|preview| preview.capture.id() != id)
+        {
+            return Ok(());
+        }
+        let capture = self.take_capture_preview();
+        if action == PreviewAction::Open {
+            match capture {
+                Some(PreviewCapture::Screenshot(screenshot)) => {
+                    self.open_document(screenshot.id, screenshot.surface, Some(screenshot.output))?;
+                }
+                Some(PreviewCapture::Recording(recording)) => {
+                    self.open_recording_preview(recording)
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn open_document(
+        &mut self,
+        id: DocumentId,
+        surface: PixelSurface,
+        output: Option<ScreenshotOutput>,
+    ) -> Result<(), String> {
         let initial_viewport = DipRect::from_xywh(0.0, 0.0, 1.0, 1.0)
             .expect("the initial document viewport is finite and non-empty");
-        let runtime = DocumentRuntime::new(DocumentId::new(), surface, initial_viewport, 1.0)
+        let runtime = DocumentRuntime::new(id, surface, initial_viewport, 1.0)
             .map_err(|error| error.to_string())?;
         let pixels = rune_pixels(runtime.background().surface())?;
-        self.open_prepared_document(runtime, pixels)
+        self.open_prepared_document(runtime, pixels, output)
     }
 
     fn open_prepared_document(
         &mut self,
         runtime: DocumentRuntime,
         pixels: Pixels,
+        output: Option<ScreenshotOutput>,
     ) -> Result<(), String> {
         let document_id = runtime.id();
         let title = format!("Capture {}", self.next_document_number);
@@ -1397,32 +1695,22 @@ impl Worker {
 
         let intent_sender = self.handles.intent_sender.clone();
         let ready_sender = self.document_ready_sender.clone();
-        let preference_warning = self.preference_warning.clone();
         let preferences = self.preferences.snapshot().clone();
-        let mut autosave_error = None;
-        let autosave = if preferences.screenshot.auto_save {
-            match screenshot_save(&preferences.screenshot, "Screenshot") {
-                Ok(output) => {
-                    let edits = AutosaveEdits::default();
-                    self.autosaved_documents.insert(
-                        document_id,
-                        CaptureAutosave {
-                            output,
-                            edits: edits.clone(),
-                        },
-                    );
-                    Some((edits, runtime.background().clone()))
-                }
-                Err(error) => {
-                    autosave_error = Some(error);
-                    None
-                }
-            }
-        } else {
-            None
-        };
         let recording_supported = self.handles.recording_controller.is_some();
-        let editor_edits = autosave.as_ref().map(|(edits, _)| edits.clone());
+        let (status, editor_edits) = if let Some(output) = output {
+            let edits = output.autosave.map(|autosave| {
+                let edits = autosave.edits.clone();
+                self.autosaved_documents.insert(document_id, autosave);
+                edits
+            });
+            (output.status, edits)
+        } else {
+            let status = self
+                .preference_warning
+                .as_deref()
+                .unwrap_or("Capture ready");
+            (status.to_owned(), None)
+        };
         self.handles.main.update(move |_, _| {
             let state_intent_sender = intent_sender.clone();
             let editor = App::new(runeshot_ui::app_spec())
@@ -1441,18 +1729,16 @@ impl Worker {
                     }
                     state.set_document_title(title);
                     state.set_capture_pixels(pixels);
-                    state.set_status(preference_warning.as_deref().unwrap_or("Capture ready"));
+                    state.set_status(status);
                     state
                 })
                 .release_gpu_when_closed()
                 .on_close(document_window_closed);
             let editor_handle = editor.handle();
-            rune::open_window(WindowSpec::from_app(window_key, editor));
+            rune::open_window(WindowSpec::from_app(window_key, editor)).focus();
             let _disconnected = ready_sender.send(DocumentReady {
                 id: document_id,
                 app: editor_handle,
-                original: autosave.map(|(_, background)| background),
-                autosave_error,
             });
             let _disconnected = intent_sender.send(UiIntent::DocumentWindowReady);
         });
@@ -1464,8 +1750,6 @@ impl Worker {
         while let Ok(DocumentReady {
             id: document_id,
             app,
-            original,
-            autosave_error,
         }) = self.document_ready_receiver.try_recv()
         {
             if initial_preview_required(self.document_registry.route(document_id)) {
@@ -1481,20 +1765,6 @@ impl Worker {
                 } else {
                     initial_previews.push(document_id);
                 }
-            }
-            if let (Some(background), Some(capture)) =
-                (original, self.autosaved_documents.get(&document_id))
-            {
-                let status = match capture.output.publish(background.surface()) {
-                    Ok(path) => format!("Saved {}", path.display()),
-                    Err(error) => format!("Screenshot autosave failed: {error}"),
-                };
-                self.set_document_status(document_id, status);
-            } else if let Some(error) = autosave_error {
-                self.set_document_status(
-                    document_id,
-                    format!("Screenshot autosave failed: {error}"),
-                );
             }
         }
         for document_id in initial_previews {
@@ -1995,6 +2265,9 @@ impl Worker {
                 .set_color_scheme(native_color_scheme(theme));
             self.recording_preview.set_theme(mode);
             self.handles
+                .capture_preview
+                .update(move |state, _| state.set_theme(mode));
+            self.handles
                 .main
                 .update(move |state, _| state.theme_mode = mode);
             for app in self.document_apps.values() {
@@ -2081,8 +2354,9 @@ impl Worker {
                     self.settings_status(document_id, error.to_string());
                 }
             }
-            SettingsIntent::ListMicrophones { document_id } => {
+            SettingsIntent::ListDevices { document_id } => {
                 if let Some(app) = self.settings_app(document_id) {
+                    let multiple_displays = has_multiple_displays();
                     let devices = runeshot_platform_windows::recording_microphones()
                         .map(|devices| {
                             devices
@@ -2094,7 +2368,10 @@ impl Worker {
                                 .collect()
                         })
                         .map_err(|error| error.to_string());
-                    app.update(move |state, _| state.set_settings_microphones(devices));
+                    app.update(move |state, _| {
+                        state.set_settings_multiple_displays(multiple_displays);
+                        state.set_settings_microphones(devices);
+                    });
                 }
             }
             SettingsIntent::ChooseFolder {
@@ -2353,6 +2630,39 @@ fn selection_for_mode(
     }
 }
 
+fn display_target(display: &rune::Display) -> DisplayTarget {
+    display
+        .id
+        .clone()
+        .map_or(DisplayTarget::Primary, DisplayTarget::Id)
+}
+
+fn screenshot_display(
+    selection: CaptureSelection,
+    inventory: &WindowsInventory,
+) -> Option<&DisplayInfo> {
+    if let CaptureSelection::Display(id) = selection {
+        return inventory.displays.iter().find(|display| display.id == id);
+    }
+    let bounds = crate::resolve_selection(selection, inventory).ok()?;
+    display_with_largest_overlap(bounds, &inventory.displays)
+}
+
+fn display_with_largest_overlap(
+    bounds: PhysicalRect,
+    displays: &[DisplayInfo],
+) -> Option<&DisplayInfo> {
+    displays
+        .iter()
+        .filter_map(|display| {
+            let overlap = rect_intersection(display.bounds, bounds)?.size();
+            let area = u64::from(overlap.width()) * u64::from(overlap.height());
+            Some((area, display.is_primary, display))
+        })
+        .max_by_key(|&(area, primary, _)| (area, primary))
+        .map(|(_, _, display)| display)
+}
+
 fn recording_target(
     selection: CaptureSelection,
     inventory: &WindowsInventory,
@@ -2380,16 +2690,7 @@ fn recording_target(
                 .iter()
                 .find(|window| window.id == id && window.is_capture_candidate())
                 .ok_or_else(|| "The selected window is no longer available.".to_owned())?;
-            let display = inventory
-                .displays
-                .iter()
-                .filter_map(|display| {
-                    let overlap = rect_intersection(display.bounds, window.bounds)?.size();
-                    let area = u64::from(overlap.width()) * u64::from(overlap.height());
-                    Some((area, display.is_primary, display))
-                })
-                .max_by_key(|&(area, primary, _)| (area, primary))
-                .map(|(_, _, display)| display)
+            let display = display_with_largest_overlap(window.bounds, &inventory.displays)
                 .ok_or_else(|| "The selected window is outside the current displays.".to_owned())?;
             Ok((CaptureTarget::Window(id), display, window.bounds))
         }
@@ -2472,6 +2773,43 @@ fn rune_pixels(surface: &PixelSurface) -> Result<Pixels, String> {
     let height = surface.height();
     let pixels = Pixels::new();
     pixels.set(width, height, surface.into_bytes());
+    Ok(pixels)
+}
+
+fn screenshot_thumbnail(surface: &PixelSurface) -> Result<Pixels, String> {
+    let (source_width, source_height) = (u64::from(surface.width()), u64::from(surface.height()));
+    let (max_width, max_height) = (u64::from(THUMBNAIL_SIZE.0), u64::from(THUMBNAIL_SIZE.1));
+    let (width, height) = if source_width <= max_width && source_height <= max_height {
+        (source_width, source_height)
+    } else if source_width * max_height >= source_height * max_width {
+        (max_width, (source_height * max_width / source_width).max(1))
+    } else {
+        (
+            (source_width * max_height / source_height).max(1),
+            max_height,
+        )
+    };
+
+    let capacity = usize::try_from(width * height * 4).expect("thumbnail size is bounded");
+    let mut bytes = Vec::with_capacity(capacity);
+    for y in 0..height {
+        let source_y = u32::try_from((2 * y + 1) * source_height / (2 * height))
+            .expect("sample lies within the source height");
+        for x in 0..width {
+            let source_x = u32::try_from((2 * x + 1) * source_width / (2 * width))
+                .expect("sample lies within the source width");
+            let pixel = surface
+                .pixel(source_x, source_y)
+                .map_err(|error| error.to_string())?;
+            bytes.extend_from_slice(&[pixel.red, pixel.green, pixel.blue, pixel.alpha]);
+        }
+    }
+    let pixels = Pixels::new();
+    pixels.set(
+        u32::try_from(width).expect("thumbnail width is bounded"),
+        u32::try_from(height).expect("thumbnail height is bounded"),
+        bytes,
+    );
     Ok(pixels)
 }
 
@@ -2571,6 +2909,25 @@ mod tests {
 
     fn rect(x: i32, y: i32, width: u32, height: u32) -> PhysicalRect {
         PhysicalRect::new(x, y, width, height).unwrap()
+    }
+
+    #[test]
+    fn screenshot_thumbnail_preserves_pixel_channels_and_fits_its_bounds() {
+        let surface = PixelSurface::from_bytes(
+            2,
+            1,
+            12,
+            PixelFormat::Bgra8,
+            vec![30, 20, 10, 40, 70, 60, 50, 80, 0, 0, 0, 0],
+        )
+        .unwrap();
+        let thumbnail = screenshot_thumbnail(&surface).unwrap();
+        assert_eq!(thumbnail.size(), (2, 1));
+        assert_eq!(thumbnail.rgba(), [10, 20, 30, 40, 50, 60, 70, 80]);
+
+        let surface =
+            PixelSurface::new(1_200, 400, PixelFormat::Rgba8, Rgba8::TRANSPARENT).unwrap();
+        assert_eq!(screenshot_thumbnail(&surface).unwrap().size(), (576, 192));
     }
 
     #[test]
@@ -2798,6 +3155,24 @@ mod tests {
             .unwrap(),
             CaptureSelection::Display(DisplayId::new(1))
         );
+    }
+
+    #[test]
+    fn screenshot_preview_uses_the_captured_display_and_largest_overlap() {
+        let inventory = inventory();
+        let left = DisplayId::new(1);
+        let primary = DisplayId::new(2);
+        for (selection, expected) in [
+            (CaptureSelection::Display(left), left),
+            (CaptureSelection::Window(WindowId::new(10)), primary),
+            (CaptureSelection::Region(rect(-200, 100, 250, 50)), left),
+            (CaptureSelection::Region(rect(-50, 100, 100, 50)), primary),
+        ] {
+            assert_eq!(
+                screenshot_display(selection, &inventory).unwrap().id,
+                expected
+            );
+        }
     }
 
     #[test]

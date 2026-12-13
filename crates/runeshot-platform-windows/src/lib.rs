@@ -34,6 +34,7 @@ pub use inventory::current_process_has_visible_window;
 pub use inventory::{
     DisplayColorMode, DisplayInfo, DisplayRotation, WindowFlags, WindowInfo, WindowState,
     WindowsInventory, WindowsInventoryError, WindowsInventoryProvider, WindowsInventorySnapshot,
+    has_multiple_displays,
 };
 pub use metrics::{current_adapter_memory, current_process_metrics, current_process_thread_count};
 pub use recording::{
@@ -48,8 +49,21 @@ pub use still_capture::{
     capture_desktop_rect, flush_desktop_composition,
 };
 pub use video_preview::{
-    copy_video_to_clipboard, recording_stem, reveal_recording, save_recording_copy, trim_recording,
+    RecordingThumbnail, copy_video_to_clipboard, recording_stem, recording_thumbnail,
+    reveal_recording, save_recording_copy, trim_recording,
 };
+
+pub fn play_capture_notification() {
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    {
+        use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+        use windows::Win32::UI::WindowsAndMessaging::MB_OK;
+
+        // SAFETY: MB_OK is a fixed system sound identifier with no caller-owned resources.
+        let _ = unsafe { MessageBeep(MB_OK) };
+    }
+}
 
 /// A Per-Monitor-v2 manifest fragment for the eventual executable target.
 ///

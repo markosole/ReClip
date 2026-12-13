@@ -2,7 +2,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 static TEST_PROFILE: OnceLock<PathBuf> = OnceLock::new();
@@ -36,9 +36,11 @@ pub(crate) fn configure_output_profile() -> io::Result<()> {
 }
 
 pub(crate) fn settings_path() -> Option<PathBuf> {
-    TEST_PROFILE
-        .get()
-        .map(|profile| profile.join("settings.json"))
+    test_profile().map(|profile| profile.join("settings.json"))
+}
+
+pub(crate) fn test_profile() -> Option<&'static Path> {
+    TEST_PROFILE.get().map(PathBuf::as_path)
 }
 
 pub(crate) fn output_profile() -> Option<PathBuf> {

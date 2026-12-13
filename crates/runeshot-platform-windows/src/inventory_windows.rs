@@ -26,8 +26,9 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GWL_EXSTYLE, GetClassNameW, GetClientRect, GetShellWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, SM_CMONITORS,
+    WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR};
 
@@ -42,6 +43,11 @@ pub(super) fn enumerate(
     let displays = enumerate_displays()?;
     let windows = enumerate_windows(capture_candidates_only)?;
     Ok(NativeSnapshot { displays, windows })
+}
+
+pub(super) fn has_multiple_displays() -> bool {
+    // SAFETY: this is a read-only system metric with no pointer arguments.
+    unsafe { GetSystemMetrics(SM_CMONITORS) > 1 }
 }
 
 /// Checks whether this process has a visible top-level window with the given title.

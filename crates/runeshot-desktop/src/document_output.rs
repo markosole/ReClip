@@ -393,29 +393,28 @@ fn notice_features(notices: &[RenderNotice]) -> String {
         .join(", ")
 }
 
-fn prepare_copy(surface: runeshot_export::PixelSurface) -> PreparedDocumentOutput {
-    let result = (|| {
-        let rgba = surface
-            .into_format(PixelFormat::Rgba8)
-            .map_err(|error| error.to_string())?;
-        let size = PixelSize::new(rgba.width(), rgba.height())
-            .ok_or_else(|| "clipboard image is empty".to_owned())?;
-        let stride = rgba
-            .width()
-            .checked_mul(4)
-            .ok_or_else(|| "clipboard stride overflowed".to_owned())?;
-        ClipboardImage::new(
-            size,
-            CapturePixelFormat::Rgba8Unorm,
-            stride,
-            rgba.into_bytes(),
-        )
+fn prepare_copy(surface: PixelSurface) -> PreparedDocumentOutput {
+    let result = surface
+        .into_format(PixelFormat::Rgba8)
         .map_err(|error| error.to_string())
-    })();
+        .and_then(clipboard_image);
     match result {
         Ok(image) => PreparedDocumentOutput::Copy(image),
         Err(error) => PreparedDocumentOutput::Failed(error),
     }
+}
+
+pub(crate) fn clipboard_image(surface: PixelSurface) -> Result<ClipboardImage, String> {
+    let size = PixelSize::new(surface.width(), surface.height())
+        .ok_or_else(|| "clipboard image is empty".to_owned())?;
+    let stride =
+        u32::try_from(surface.stride()).map_err(|_| "clipboard stride overflowed".to_owned())?;
+    let format = match surface.format() {
+        PixelFormat::Rgba8 => CapturePixelFormat::Rgba8Unorm,
+        PixelFormat::Bgra8 => CapturePixelFormat::Bgra8Unorm,
+    };
+    ClipboardImage::new(size, format, stride, surface.into_bytes())
+        .map_err(|error| error.to_string())
 }
 
 fn prepare_save(surface: &PixelSurface, save: ImageSave) -> PreparedDocumentOutput {

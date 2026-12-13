@@ -195,6 +195,18 @@ impl WindowsInventoryProvider {
 #[cfg(windows)]
 pub use native::current_process_has_visible_window;
 
+/// Reports whether Windows has more than one active desktop monitor.
+pub fn has_multiple_displays() -> bool {
+    #[cfg(windows)]
+    {
+        native::has_multiple_displays()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Inventory data plus a resolver valid only for this generation.
 #[derive(Clone, Debug)]
 pub struct WindowsInventorySnapshot {

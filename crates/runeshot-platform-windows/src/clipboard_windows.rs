@@ -6,13 +6,19 @@
 //! allocation. The clipboard owner is a private message-only system window,
 //! destroyed only after the clipboard is closed. No HWND/HGLOBAL escapes.
 
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::ptr;
+use std::time::Duration;
 
-use windows::Win32::Foundation::{GetLastError, HANDLE, HGLOBAL, SetLastError, WIN32_ERROR};
+use windows::Win32::Foundation::{GetLastError, HANDLE, HGLOBAL, HWND, SetLastError, WIN32_ERROR};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
@@ -21,13 +27,14 @@ use windows::core::{Free, w};
 use super::{ClipboardError, ClipboardErrorKind, PreparedClipboardImage};
 
 const CF_DIBV5: u32 = 17;
+const CF_HDROP: u32 = 15;
 
 pub(super) fn publish(prepared: &PreparedClipboardImage) -> Result<(), ClipboardError> {
     let png_format = register_png_format()?;
     let mut dib = ClipboardAllocation::copy_from(&prepared.dibv5, "allocate CF_DIBV5")?;
     let mut png = ClipboardAllocation::copy_from(&prepared.png, "allocate PNG clipboard data")?;
     let owner = ClipboardOwnerWindow::create()?;
-    let mut clipboard = ClipboardGuard::open(owner.handle)?;
+    let mut clipboard = ClipboardGuard::open(Some(owner.handle))?;
     // SAFETY: this thread owns the open clipboard through `clipboard`; both
     // payloads have already been encoded and allocated.
     unsafe { EmptyClipboard() }
@@ -54,6 +61,17 @@ pub(super) fn publish(prepared: &PreparedClipboardImage) -> Result<(), Clipboard
             error,
         )
     })
+}
+
+pub(super) fn with_file_drop_paths<T>(
+    visit: impl FnOnce(&[PathBuf]) -> T,
+) -> Result<T, ClipboardError> {
+    let clipboard = ClipboardGuard::open(None)?;
+    let paths = clipboard.file_drop_paths()?;
+    // Keep the clipboard open until the caller finishes checking and removing its own files.
+    let result = visit(&paths);
+    drop(clipboard);
+    Ok(result)
 }
 
 fn register_png_format() -> Result<u32, ClipboardError> {
@@ -110,10 +128,22 @@ struct ClipboardGuard {
 }
 
 impl ClipboardGuard {
-    fn open(owner: windows::Win32::Foundation::HWND) -> Result<Self, ClipboardError> {
-        // SAFETY: `owner` is the live window retained by the caller and this
-        // guard balances every successful call with CloseClipboard.
-        unsafe { OpenClipboard(Some(owner)) }.map_err(|error| {
+    fn open(owner: Option<HWND>) -> Result<Self, ClipboardError> {
+        let try_open = || {
+            // SAFETY: a supplied owner stays live through the guard. None associates
+            // the clipboard with this thread for reading. The guard balances the open.
+            unsafe { OpenClipboard(owner) }
+        };
+        let mut result = try_open();
+        for _ in 0..4 {
+            if result.is_ok() {
+                break;
+            }
+            // A clipboard watcher may be reading the previous contents.
+            std::thread::sleep(Duration::from_millis(25));
+            result = try_open();
+        }
+        result.map_err(|error| {
             ClipboardError::new(
                 ClipboardErrorKind::ClipboardBusy,
                 "open clipboard",
@@ -121,6 +151,48 @@ impl ClipboardGuard {
             )
         })?;
         Ok(Self { open: true })
+    }
+
+    fn file_drop_paths(&self) -> Result<Vec<PathBuf>, ClipboardError> {
+        const READ_FILE_LIST: &str = "read file paths from clipboard";
+        // SAFETY: this guard holds the open clipboard and checks a standard format.
+        if unsafe { IsClipboardFormatAvailable(CF_HDROP) }.is_err() {
+            return Ok(Vec::new());
+        }
+        // SAFETY: CF_HDROP contains an HDROP borrowed for this guard's lifetime.
+        let drop = unsafe { GetClipboardData(CF_HDROP) }
+            .map(|handle| HDROP(handle.0))
+            .map_err(|error| platform_error(READ_FILE_LIST, error.to_string()))?;
+        // SAFETY: querying the number of paths takes no output buffer.
+        let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
+        if count == 0 {
+            return Err(platform_error(
+                READ_FILE_LIST,
+                "the file list is empty".to_owned(),
+            ));
+        }
+        let mut paths = Vec::new();
+        for index in 0..count {
+            // SAFETY: index is within the file list and the clipboard is still open.
+            let length = unsafe { DragQueryFileW(drop, index, None) } as usize;
+            if length == 0 || length >= 32_767 {
+                return Err(platform_error(
+                    READ_FILE_LIST,
+                    "invalid file path length".to_owned(),
+                ));
+            }
+            let mut buffer = vec![0; length + 1];
+            // SAFETY: the buffer includes room for the terminator and is borrowed only here.
+            let copied = unsafe { DragQueryFileW(drop, index, Some(&mut buffer)) } as usize;
+            if copied != length || buffer[length] != 0 {
+                return Err(platform_error(
+                    READ_FILE_LIST,
+                    "could not read a complete file path".to_owned(),
+                ));
+            }
+            paths.push(PathBuf::from(OsString::from_wide(&buffer[..length])));
+        }
+        Ok(paths)
     }
 
     fn close(&mut self) -> Result<(), String> {

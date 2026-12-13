@@ -23,9 +23,11 @@
 
 ## From capture to finished screenshot
 
-Press `Ctrl+Alt+S` to bring up the floating capture controls. Select a region, window, display, or the full desktop. Reposition or resize a region before confirming, then edit the capture, copy it to the clipboard, or save it as an image.
+Press `Ctrl+Alt+S` to bring up the floating capture controls. Select a region, window, display, or the full desktop. Reposition or resize a region before confirming. ReClip copies the screenshot to the clipboard and shows a preview you can click to edit.
 
-Switch to video to record a region, window, or display. Pause and resume from the floating recording controls, then play, trim, and save the clip as an MP4.
+Switch to video to record a region, window, or display. Drag the recording status or timer to move the controls on or between displays. When the recording finishes, ReClip copies the MP4 as a file and shows its first frame. Click the preview to play, trim, or save the recording.
+
+In **Settings → Capture**, choose **Show preview**, **Open editor**, or **No feedback** separately for screenshots and recordings. Set the preview duration from 1 to 30 seconds. With multiple monitors, choose **Capture display** or **Primary display** for previews. Clipboard copy and notification sound each have separate switches for screenshots and recordings.
 
 ## Highlights
 

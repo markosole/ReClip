@@ -63,6 +63,7 @@ namespace RuneShot.Verification
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, string text);
         [DllImport("user32.dll")] private static extern bool EnumWindows(WindowVisitor visitor, IntPtr context);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
         [DllImport("user32.dll", SetLastError = true)] private static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll", SetLastError = true)] private static extern bool GetCursorPos(out Point point);
         [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
@@ -171,6 +172,31 @@ namespace RuneShot.Verification
             Move(point);
             mouse_event(LeftDown, 0, 0, 0, UIntPtr.Zero);
             mouse_event(LeftUp, 0, 0, 0, UIntPtr.Zero);
+        }
+
+        public static IntPtr DragOwnedWindow(int pid, Point from, Point to)
+        {
+            IntPtr window = GetAncestor(WindowFromPoint(from), Root);
+            if (Owner(window) != pid)
+                throw new InvalidOperationException("Refusing to drag a window outside the test process.");
+            Move(from);
+            Thread.Sleep(45);
+            mouse_event(LeftDown, 0, 0, 0, UIntPtr.Zero);
+            try
+            {
+                Thread.Sleep(150);
+                for (int step = 1; step <= 8; step++)
+                {
+                    Move(new Point(from.X + (to.X - from.X) * step / 8,
+                        from.Y + (to.Y - from.Y) * step / 8));
+                    Thread.Sleep(36);
+                }
+            }
+            finally
+            {
+                mouse_event(LeftUp, 0, 0, 0, UIntPtr.Zero);
+            }
+            return window;
         }
 
         // Exercise the test window's native input handler without moving the desktop cursor.

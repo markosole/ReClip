@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Title,
-    [switch]$Animate
+    [switch]$Animate,
+    [switch]$SecondaryDisplay
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,7 +11,13 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $window = New-Object System.Windows.Forms.Form
 $window.Text = $Title
 $window.StartPosition = 'Manual'
-$window.Location = New-Object System.Drawing.Point(110, 230)
+$display = [System.Windows.Forms.Screen]::PrimaryScreen
+if ($SecondaryDisplay) {
+    $secondary = [System.Windows.Forms.Screen]::AllScreens | Where-Object { !$_.Primary } |
+        Sort-Object { $_.WorkingArea.Width * $_.WorkingArea.Height } -Descending | Select-Object -First 1
+    if ($secondary) { $display = $secondary }
+}
+$window.Location = New-Object System.Drawing.Point(($display.WorkingArea.Left + 110), ($display.WorkingArea.Top + 230))
 $window.ClientSize = New-Object System.Drawing.Size(480, 300)
 $window.BackColor = [System.Drawing.Color]::FromArgb(24, 48, 68)
 

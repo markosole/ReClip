@@ -119,8 +119,15 @@ function Test-Hover {
 function Test-Editor {
     param($Session, $Fixture)
     $app = $Session.App
+    Press-Control $app 'Settings' ([Windows.Automation.ControlType]::Button)
+    Press-Control $app 'Capture' ([Windows.Automation.ControlType]::TabItem)
+    Set-CaptureFeedbackChoice $app 'settings-screenshot-editor'
+    Press-Control $app 'Back'
     Start-WindowCapture $Session $Fixture
     $null = Wait-Control $app 'Fit' ([Windows.Automation.ControlType]::Text)
+    if (Find-Control $app 'Open screenshot in ReClip') {
+        throw 'A preview appeared with the Open editor capture preference selected.'
+    }
     Press-Control $app 'Zoom in'
     $null = Wait-ForValue 'zoom to leave Fit' {
         !(Find-Control $app 'Fit' ([Windows.Automation.ControlType]::Text))
@@ -130,21 +137,50 @@ function Test-Editor {
     Press-Control $app 'Layers'
     $null = Wait-Control $app 'Layers inspector'
     Write-WindowTree $app (Join-Path $Session.Directory 'editor-uia.json')
-    [pscustomobject]@{ zoomIn = $true; fit = $true; layers = $true }
+    [pscustomobject]@{ opensEditorImmediately = $true; zoomIn = $true; fit = $true; layers = $true }
+}
+
+function Set-CaptureFeedbackChoice {
+    param([Diagnostics.Process]$App, [string]$Id)
+    $condition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
+    $null = Wait-ForValue "capture feedback option $Id to be selected" {
+        foreach ($window in (Get-AppWindows $App)) {
+            $choice = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+            if ($choice) {
+                $selection = $choice.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+                if ($selection.Current.IsSelected) { return $true }
+                $selection.Select()
+                return
+            }
+        }
+    }
+}
+
+function Set-TestToggle {
+    param([Diagnostics.Process]$App, [string]$Name, [Windows.Automation.ToggleState]$Expected)
+    $null = Wait-ForValue "$Name to be $Expected" {
+        $toggle = Find-Control $App $Name ([Windows.Automation.ControlType]::CheckBox)
+        if (!$toggle) { return }
+        $pattern = $toggle.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        if ($pattern.Current.ToggleState -eq $Expected) { return $true }
+        $pattern.Toggle()
+    }
 }
 
 function Start-WindowCapture {
     param($Session, $Fixture, [switch]$Video)
     $app = $Session.App
-    $button = Wait-Control $app 'Window' ([Windows.Automation.ControlType]::RadioButton)
+    $null = Wait-Control $app 'Window' ([Windows.Automation.ControlType]::RadioButton)
     $launcher = Get-AppWindows $app | Where-Object { $_.Current.NativeWindowHandle } | Select-Object -First 1
     [RuneShot.Verification.Native]::Focus([IntPtr]$launcher.Current.NativeWindowHandle)
-    Click-Control $app $button
     $null = Wait-ForValue 'Window capture mode to be selected' {
         $choice = Find-Control $app 'Window' ([Windows.Automation.ControlType]::RadioButton)
+        if (!$choice) { return }
         $selection = $null
-        $choice -and $choice.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection) -and
-            $selection.Current.IsSelected
+        if ($choice.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection) -and
+            $selection.Current.IsSelected) { return $true }
+        Invoke-Control $app $choice
     }
     $action = if ($Video) { 'New recording' } else { 'New screenshot' }
     Write-Host "  Opening selector for $($Fixture.Title)."
@@ -187,12 +223,127 @@ function Assert-FixtureImage {
     }
 }
 
+function Assert-CapturePreviewDisplay {
+    param([Diagnostics.Process]$App, [string]$ExpectedDisplay)
+    Wait-ForValue "the preview on $ExpectedDisplay" {
+        $window = Get-AppWindows $App | Where-Object { $_.Current.Name -eq 'ReClip capture preview' } |
+            Select-Object -First 1
+        if ($window -and [Windows.Forms.Screen]::FromHandle([IntPtr]$window.Current.NativeWindowHandle).DeviceName -eq $ExpectedDisplay) {
+            $window
+        }
+    } 2
+}
+
 function Test-Screenshot {
     param($Session, $Fixture)
+    Add-Type -AssemblyName System.Windows.Forms
+    $app = $Session.App
+    $previewName = 'Open screenshot in ReClip'
+    $editorName = 'Captured screenshot pixels'
+    $primaryDisplay = [Windows.Forms.Screen]::PrimaryScreen.DeviceName
+    $captureDisplay = [Windows.Forms.Screen]::FromHandle($Fixture.Hwnd).DeviceName
+    $multipleDisplays = [Windows.Forms.Screen]::AllScreens.Count -gt 1
+    if ($multipleDisplays -and $captureDisplay -eq $primaryDisplay) {
+        throw 'The screenshot fixture must be on a secondary display to exercise both preview settings.'
+    }
+
+    # Confirming a capture closes the launcher. Each preview exit path needs a fresh launcher.
+    foreach ($action in @('dismiss', 'expire', 'silent')) {
+        $directory = (New-Item -ItemType Directory -Path (Join-Path $Session.Directory $action)).FullName
+        $previewSession = New-DesktopSession $Session.Executable $directory
+        try {
+            Confirm-TestOutputProfile $previewSession
+            $previewApp = $previewSession.App
+            Press-Control $previewApp 'Settings' ([Windows.Automation.ControlType]::Button)
+            if ($action -ne 'expire') {
+                Press-Control $previewApp 'Images' ([Windows.Automation.ControlType]::TabItem)
+                Set-TestToggle $previewApp 'Autosave screenshots and edits' On
+            }
+            Press-Control $previewApp 'Capture' ([Windows.Automation.ControlType]::TabItem)
+            if ($action -eq 'dismiss' -and $multipleDisplays) {
+                Set-CaptureFeedbackChoice $previewApp 'settings-preview-primary-display'
+            } elseif ($action -eq 'expire') {
+                $slider = Wait-Control $previewApp 'Preview duration in seconds'
+                $slider.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern).SetValue(2)
+            } elseif ($action -eq 'silent') {
+                Set-CaptureFeedbackChoice $previewApp 'settings-screenshot-none'
+                Set-TestToggle $previewApp 'Copy screenshots to clipboard' Off
+                Set-TestToggle $previewApp 'Screenshot notification sound' Off
+            }
+            Press-Control $previewApp 'Back'
+            $sequence = [RuneShot.Verification.Native]::GetClipboardSequenceNumber()
+            Start-WindowCapture $previewSession $Fixture
+            if ($action -eq 'silent') {
+                $original = Wait-OutputFile (Join-Path $previewSession.Profile 'Pictures\ReClip') 'png'
+                $null = Assert-FixtureImage $original.FullName $Fixture 2
+                if ((Find-Control $previewApp $previewName) -or (Find-Control $previewApp $editorName)) {
+                    throw 'A capture window appeared in No feedback mode.'
+                }
+                if ([RuneShot.Verification.Native]::GetClipboardSequenceNumber() -ne $sequence) {
+                    throw 'The clipboard changed with screenshot clipboard copy switched off.'
+                }
+                continue
+            }
+            $null = Wait-Control $previewApp $previewName
+            if ($action -eq 'dismiss') {
+                $null = Assert-CapturePreviewDisplay $previewApp $primaryDisplay
+                Click-Control $previewApp (Wait-Control $previewApp 'Dismiss screenshot preview')
+                $null = Wait-ForValue 'the preview to close when dismissed' { !(Find-Control $previewApp $previewName) } 2
+                $original = Wait-OutputFile (Join-Path $previewSession.Profile 'Pictures\ReClip') 'png'
+                $autosaved = Assert-FixtureImage $original.FullName $Fixture 2
+            } else {
+                $clock = [Diagnostics.Stopwatch]::StartNew()
+                $null = Wait-ForValue 'the two-second preview to expire' { !(Find-Control $previewApp $previewName) } 4
+                $previewSeconds = $clock.Elapsed.TotalSeconds
+                if ($previewSeconds -lt 1 -or $previewSeconds -gt 3.5) {
+                    throw "Expected a two-second preview, measured $previewSeconds seconds."
+                }
+            }
+            if (Find-Control $previewApp $editorName) { throw "The editor opened after $action." }
+        } finally {
+            Stop-TestProcess $previewSession.App
+        }
+    }
+
+    $clipboardBefore = [RuneShot.Verification.Native]::GetClipboardSequenceNumber()
     Start-WindowCapture $Session $Fixture
-    Press-Control $Session.App 'Save image'
+    $null = Wait-Control $app $previewName
+    if (Find-Control $app $editorName) { throw 'The preview opened an editor before it was clicked.' }
+    $previewWindow = Assert-CapturePreviewDisplay $app $captureDisplay
+    if ([RuneShot.Verification.Native]::Foreground() -eq [IntPtr]$previewWindow.Current.NativeWindowHandle) {
+        throw 'Expected a visible screenshot preview without foreground activation.'
+    }
+
+    $clipboardPath = Join-Path $Session.Directory 'clipboard.png'
+    $clipboardPng = Wait-ForValue 'a new PNG on the clipboard' {
+        if ([RuneShot.Verification.Native]::GetClipboardSequenceNumber() -eq $clipboardBefore) { return }
+        try { [Windows.Forms.Clipboard]::GetData('PNG') }
+        catch [Runtime.InteropServices.ExternalException] {}
+    } 4
+    if ($clipboardPng -isnot [IO.MemoryStream]) { throw 'The clipboard PNG was not an image stream.' }
+    try { [IO.File]::WriteAllBytes($clipboardPath, $clipboardPng.ToArray()) }
+    finally { $clipboardPng.Dispose() }
+    $clipboardImage = Assert-FixtureImage $clipboardPath $Fixture 2
+    Click-Control $app (Wait-Control $app $previewName)
+    $null = Wait-Control $app $editorName
+    $null = Wait-ForValue 'the preview to close after opening the editor' { !(Find-Control $app $previewName) } 2
+    $null = Wait-ForValue 'the screenshot editor to become foreground' {
+        [RuneShot.Verification.Native]::Owner([RuneShot.Verification.Native]::Foreground()) -eq $app.Id
+    } 3
+    Press-Control $app 'Save image'
     $file = Wait-OutputFile (Join-Path $Session.Profile 'Pictures\ReClip') 'png'
-    Assert-FixtureImage $file.FullName $Fixture 2
+    $savedImage = Assert-FixtureImage $file.FullName $Fixture 2
+    if ($clipboardImage.width -ne $savedImage.width -or $clipboardImage.height -ne $savedImage.height) {
+        throw 'The clipboard and editor received different screenshot dimensions.'
+    }
+    [pscustomobject]@{
+        path = $savedImage.path; width = $savedImage.width; height = $savedImage.height
+        clipboard = $clipboardImage.path; dismissible = $true; expires = $true; opensEditor = $true
+        previewActivatesWindow = $false; autosaved = $autosaved.path
+        previewOnCaptureDisplay = $captureDisplay; previewOnPrimaryDisplay = $primaryDisplay
+        multipleDisplays = $multipleDisplays
+        previewSeconds = $previewSeconds; noFeedback = $true; clipboardSwitch = $true
+    }
 }
 
 function Test-Annotations {
@@ -369,7 +520,7 @@ function Test-Annotations {
 }
 
 function Set-TestRecordingPreferences {
-    param([Diagnostics.Process]$App)
+    param([Diagnostics.Process]$App, [switch]$Silent)
     Press-Control $App 'Settings' ([Windows.Automation.ControlType]::Button)
     Press-Control $App 'Video' ([Windows.Automation.ControlType]::TabItem)
     $preferences = [ordered]@{
@@ -378,14 +529,13 @@ function Set-TestRecordingPreferences {
         'System sound by default' = [Windows.Automation.ToggleState]::Off
     }
     foreach ($name in $preferences.Keys) {
-        $expected = $preferences[$name]
-        $toggle = Wait-Control $App $name ([Windows.Automation.ControlType]::CheckBox)
-        $pattern = $toggle.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
-        if ($pattern.Current.ToggleState -ne $expected) { $pattern.Toggle() }
-        $null = Wait-ForValue "$name to be $expected" {
-            $current = Find-Control $App $name ([Windows.Automation.ControlType]::CheckBox)
-            $current -and $current.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq $expected
-        }
+        Set-TestToggle $App $name $preferences[$name]
+    }
+    if ($Silent) {
+        Press-Control $App 'Capture' ([Windows.Automation.ControlType]::TabItem)
+        Set-CaptureFeedbackChoice $App 'settings-recording-none'
+        Set-TestToggle $App 'Copy recordings to clipboard' Off
+        Set-TestToggle $App 'Recording notification sound' Off
     }
     Press-Control $App 'Back'
 }
@@ -420,18 +570,62 @@ function Test-Recording {
     Start-WindowCapture $Session $Fixture -Video
     $null = Wait-Control $app 'Pause recording' -Seconds 30
     $clock = [Diagnostics.Stopwatch]::StartNew()
+    Add-Type -AssemblyName System.Windows.Forms
+    $handleBounds = (Wait-Control $app 'Recording').Current.BoundingRectangle
+    $start = [RuneShot.Verification.Native+Point]::new(
+        [int]($handleBounds.Left + $handleBounds.Width / 2),
+        [int]($handleBounds.Top + $handleBounds.Height / 2))
+    $originDisplay = [Windows.Forms.Screen]::FromPoint([Drawing.Point]::new($start.X, $start.Y))
+    $destination = [Windows.Forms.Screen]::AllScreens |
+        Where-Object DeviceName -ne $originDisplay.DeviceName |
+        Sort-Object { [Math]::Pow($_.Bounds.Left + $_.Bounds.Width / 2 - $start.X, 2) +
+            [Math]::Pow($_.Bounds.Top + $_.Bounds.Height / 2 - $start.Y, 2) } |
+        Select-Object -First 1
+    if (!$destination) { $destination = $originDisplay }
+    $area = $destination.WorkingArea
+    $end = [RuneShot.Verification.Native+Point]::new(
+        [int]($area.Left + $area.Width / 2), [int]($area.Top + $area.Height / 2))
+    $crossesDisplays = $destination.DeviceName -ne $originDisplay.DeviceName
+    $controller = [RuneShot.Verification.Native]::DragOwnedWindow($app.Id, $start, $end)
+    $moved = Wait-ForValue 'the recording bar to move with its status handle' {
+        $size = [RuneShot.Verification.Native]::Client($controller)
+        $center = [RuneShot.Verification.Native]::Screen($controller, [RuneShot.Verification.Native+Point]::new(
+            [int]($size.Width / 2), [int]($size.Height / 2)))
+        if ($area.Contains($center.X, $center.Y) -and [Math]::Abs($center.X - $end.X) -lt $size.Width -and
+            [Math]::Abs($center.Y - $end.Y) -lt 100 -and
+            ($crossesDisplays -or [Math]::Abs($center.Y - $start.Y) -gt 75)) {
+            [RuneShot.Verification.Native]::Screen($controller, [RuneShot.Verification.Native+Point]::new(0, 0))
+        }
+    } 3
     Start-Sleep -Milliseconds 750
     Press-Control $app 'Pause recording'
     $null = Wait-Control $app 'Resume recording'
+    $pausedPosition = [RuneShot.Verification.Native]::Screen($controller, [RuneShot.Verification.Native+Point]::new(0, 0))
+    if ($moved.X -ne $pausedPosition.X -or $moved.Y -ne $pausedPosition.Y) {
+        throw 'Pausing reset the recording bar position.'
+    }
     $pausedAt = $clock.Elapsed.TotalSeconds
     Start-Sleep -Milliseconds 1600
     $pausedFor = $clock.Elapsed.TotalSeconds - $pausedAt
     Press-Control $app 'Resume recording'
     $null = Wait-Control $app 'Pause recording'
     Start-Sleep -Milliseconds 750
+    $clipboardBefore = [RuneShot.Verification.Native]::GetClipboardSequenceNumber()
     Press-Control $app 'Stop and save recording'
     $wall = $clock.Elapsed.TotalSeconds
     $file = Wait-OutputFile (Join-Path $Session.Profile 'Videos\ReClip') 'mp4'
+    $preview = Wait-Control $app 'Open recording in ReClip'
+    $null = Wait-Control $app 'First frame of recording' -Seconds 3
+    $null = Assert-CapturePreviewDisplay $app $originDisplay.DeviceName
+    if (Find-Control $app 'Playback position') { throw 'The recording editor opened before the preview was clicked.' }
+    $clipboardFile = Wait-ForValue 'the new recording on the file clipboard' {
+        if ([RuneShot.Verification.Native]::GetClipboardSequenceNumber() -eq $clipboardBefore) { return }
+        try { [Windows.Forms.Clipboard]::GetFileDropList() | Select-Object -First 1 }
+        catch [Runtime.InteropServices.ExternalException] {}
+    } 3
+    if ($clipboardFile -ne $file.FullName) { throw 'The clipboard did not point to the completed recording.' }
+    Click-Control $app $preview
+    $null = Wait-Control $app 'Playback position'
     $metadata = & ffprobe -v error -show_entries 'stream=codec_type,codec_name,width,height:format=duration' -of json $file.FullName
     if ($LASTEXITCODE -ne 0) { throw 'FFprobe could not open the published MP4.' }
     $metadata | Set-Content -LiteralPath (Join-Path $Session.Directory 'media.json') -Encoding UTF8
@@ -470,6 +664,30 @@ function Test-Recording {
     if ([Math]::Abs($markerLater - $markerStart) -lt 8) {
         throw "Expected the fixture marker to move. Positions were $markerStart and $markerLater."
     }
+
+    $directory = (New-Item -ItemType Directory -Path (Join-Path $Session.Directory 'silent')).FullName
+    $silentSession = New-DesktopSession $Session.Executable $directory
+    try {
+        Confirm-TestOutputProfile $silentSession
+        $silent = $silentSession.App
+        Set-TestRecordingPreferences $silent -Silent
+        Start-WindowCapture $silentSession $Fixture -Video
+        $null = Wait-Control $silent 'Pause recording' -Seconds 30
+        Start-Sleep -Milliseconds 650
+        $sequence = [RuneShot.Verification.Native]::GetClipboardSequenceNumber()
+        Press-Control $silent 'Stop and save recording'
+        $null = Wait-OutputFile (Join-Path $silentSession.Profile 'Videos\ReClip') 'mp4'
+        $null = Wait-ForValue 'the finished recording controls to close' {
+            !(Find-Control $silent 'Recording controls')
+        } 4
+        if ((Find-Control $silent 'Open recording in ReClip') -or (Find-Control $silent 'Playback position')) {
+            throw 'A recording window appeared in No feedback mode.'
+        }
+        if ([RuneShot.Verification.Native]::GetClipboardSequenceNumber() -ne $sequence) {
+            throw 'The clipboard changed with recording clipboard copy switched off.'
+        }
+    } finally { Stop-TestProcess $silentSession.App }
+
     [pscustomobject]@{
         path = $file.FullName
         durationSeconds = $duration
@@ -480,5 +698,13 @@ function Test-Recording {
         markerX = @($markerStart, $markerLater)
         width = $image.width
         height = $image.height
+        controllerDisplayBefore = $originDisplay.DeviceName
+        controllerDisplayAfter = $destination.DeviceName
+        previewOnCaptureDisplay = $originDisplay.DeviceName
+        clipboard = $clipboardFile
+        firstFramePreview = $true
+        noFeedback = $true
+        clipboardSwitch = $true
+        controllerPosition = @($moved.X, $moved.Y)
     }
 }

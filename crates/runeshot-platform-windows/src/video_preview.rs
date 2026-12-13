@@ -9,6 +9,29 @@ use std::time::Duration;
 #[path = "video_preview/output.rs"]
 mod output;
 
+#[derive(Debug)]
+pub struct RecordingThumbnail {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Decodes the first frame of a finalized recording without starting playback.
+pub fn recording_thumbnail(
+    path: &Path,
+    max_size: (u32, u32),
+) -> Result<RecordingThumbnail, String> {
+    #[cfg(windows)]
+    {
+        output::thumbnail(path, max_size)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, max_size);
+        Err("Recording thumbnails require Windows".to_owned())
+    }
+}
+
 /// Copies a finished recording through a sibling staging file before publishing it.
 pub fn save_recording_copy(source: &Path, destination: &Path) -> Result<(), String> {
     #[cfg(windows)]

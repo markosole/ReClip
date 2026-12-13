@@ -6,13 +6,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ::windows::Foundation::TimeSpan;
-use ::windows::Media::Editing::{MediaClip, MediaComposition, MediaTrimmingPreference};
+use ::windows::Graphics::Imaging::{
+    BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode,
+    ExifOrientationMode,
+};
+use ::windows::Media::Editing::{
+    MediaClip, MediaComposition, MediaTrimmingPreference, VideoFramePrecision,
+};
 use ::windows::Media::MediaProperties::MediaEncodingProfile;
 use ::windows::Media::Transcoding::TranscodeFailureReason;
 use ::windows::Storage::StorageFile;
 use ::windows::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
 use ::windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use ::windows::core::{HSTRING, PCWSTR};
+
+use super::RecordingThumbnail;
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -193,6 +201,65 @@ fn render_trim(source: &Path, range: Range<u64>, destination: &Path) -> Result<(
     Ok(())
 }
 
+pub(super) fn thumbnail(
+    path: &Path,
+    (max_width, max_height): (u32, u32),
+) -> Result<RecordingThumbnail, String> {
+    let _runtime = WinRuntime::start()?;
+    let file = open_storage_file(path)?;
+    let clip = MediaClip::CreateFromFileAsync(&file)
+        .and_then(|operation| operation.join())
+        .map_err(message)?;
+    let video = clip.GetVideoEncodingProperties().map_err(message)?;
+    let width = u64::from(video.Width().map_err(message)?);
+    let height = u64::from(video.Height().map_err(message)?);
+    if width == 0 || height == 0 || max_width == 0 || max_height == 0 {
+        return Err("The recording thumbnail has invalid dimensions".to_owned());
+    }
+    let max_width = u64::from(max_width).min(width);
+    let max_height = u64::from(max_height).min(height);
+    let (width, height) = if width * max_height >= height * max_width {
+        (max_width, (height * max_width / width).max(1))
+    } else {
+        ((width * max_height / height).max(1), max_height)
+    };
+
+    let composition = MediaComposition::new().map_err(message)?;
+    composition
+        .Clips()
+        .and_then(|clips| clips.Append(&clip))
+        .map_err(message)?;
+    let image = composition
+        .GetThumbnailAsync(
+            TimeSpan { Duration: 0 },
+            i32::try_from(width).map_err(message)?,
+            i32::try_from(height).map_err(message)?,
+            VideoFramePrecision::NearestFrame,
+        )
+        .and_then(|operation| operation.join())
+        .map_err(message)?;
+    let decoder = BitmapDecoder::CreateAsync(&image)
+        .and_then(|operation| operation.join())
+        .map_err(message)?;
+    let transform = BitmapTransform::new().map_err(message)?;
+    let rgba = decoder
+        .GetPixelDataTransformedAsync(
+            BitmapPixelFormat::Rgba8,
+            BitmapAlphaMode::Straight,
+            &transform,
+            ExifOrientationMode::IgnoreExifOrientation,
+            ColorManagementMode::ColorManageToSRgb,
+        )
+        .and_then(|operation| operation.join())
+        .and_then(|pixels| pixels.DetachPixelData())
+        .map_err(message)?;
+    Ok(RecordingThumbnail {
+        width: decoder.PixelWidth().map_err(message)?,
+        height: decoder.PixelHeight().map_err(message)?,
+        rgba: rgba.to_vec(),
+    })
+}
+
 fn open_storage_file(path: &Path) -> Result<StorageFile, String> {
     let path = std::path::absolute(path).map_err(message)?;
     StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))
@@ -261,6 +328,25 @@ mod tests {
     fn empty_trim_range_is_rejected_before_opening_the_source() {
         let error = render_range(Path::new("missing.mp4"), 100..100, None).unwrap_err();
         assert!(error.contains("does not contain any video"));
+    }
+
+    #[test]
+    #[ignore = "requires RUNESHOT_THUMBNAIL_TEST_INPUT with a red opening shot and a blue second shot"]
+    fn native_thumbnail_decodes_the_opening_frame() {
+        let input = PathBuf::from(std::env::var_os("RUNESHOT_THUMBNAIL_TEST_INPUT").unwrap());
+        let frame = thumbnail(&input, (96, 64)).unwrap();
+        let width = frame.width as usize;
+        let height = frame.height as usize;
+        assert!(width > 0 && height > 0 && width <= 96 && height <= 64);
+        assert_eq!(frame.rgba.len(), width * height * 4);
+        let center = (height / 2 * width + width / 2) * 4;
+        let [red, green, blue, alpha] = frame.rgba[center..center + 4] else {
+            unreachable!();
+        };
+        assert!(
+            red > 180 && green < 60 && blue < 60 && alpha == 255,
+            "expected the red opening frame, got RGBA [{red}, {green}, {blue}, {alpha}]"
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
+use std::path::PathBuf;
 
 use runeshot_capture::{PixelFormat, PixelSize};
 
@@ -220,6 +221,27 @@ impl WindowsClipboard {
 
     pub fn publish_captured(&self, image: &CapturedImage) -> Result<(), ClipboardError> {
         self.publish(&ClipboardImage::from_captured(image))
+    }
+
+    /// Visits the current file-drop list while other applications are prevented from
+    /// replacing it. The visitor should finish quickly and must not reopen the clipboard.
+    pub fn with_file_drop_paths<T>(
+        &self,
+        visit: impl FnOnce(&[PathBuf]) -> T,
+    ) -> Result<T, ClipboardError> {
+        #[cfg(windows)]
+        {
+            native::with_file_drop_paths(visit)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = visit;
+            Err(ClipboardError::new(
+                ClipboardErrorKind::Unsupported,
+                "read file paths from clipboard",
+                "Windows clipboard file lists are only available on Windows",
+            ))
+        }
     }
 }
 

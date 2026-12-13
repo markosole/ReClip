@@ -9,8 +9,10 @@ use thiserror::Error;
 mod pen;
 pub use pen::{MAX_PEN_SWATCH_NAME_CHARS, MAX_PEN_SWATCHES, PenPreferences, PenSwatch};
 
-pub const USER_PREFERENCES_SCHEMA_VERSION: u32 = 7;
+pub const USER_PREFERENCES_SCHEMA_VERSION: u32 = 10;
 pub const DEFAULT_CAPTURE_SHORTCUT: &str = "ctrl+alt+s";
+pub const CAPTURE_PREVIEW_MIN_SECONDS: u8 = 1;
+pub const CAPTURE_PREVIEW_MAX_SECONDS: u8 = 30;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,6 +56,23 @@ pub enum CaptureTargetPreference {
     Window,
     Display,
     FullDesktop,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureFollowUp {
+    #[default]
+    Preview,
+    Editor,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapturePreviewDisplay {
+    #[default]
+    CaptureDisplay,
+    Primary,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -128,6 +147,14 @@ impl Default for EditorPreferences {
 pub struct CapturePreferences {
     pub default_media: CaptureMediaPreference,
     pub default_target: CaptureTargetPreference,
+    pub screenshot_follow_up: CaptureFollowUp,
+    pub recording_follow_up: CaptureFollowUp,
+    pub preview_seconds: u8,
+    pub preview_display: CapturePreviewDisplay,
+    pub copy_screenshot: bool,
+    pub copy_recording: bool,
+    pub screenshot_sound: bool,
+    pub recording_sound: bool,
     pub shortcut: String,
 }
 
@@ -136,6 +163,14 @@ impl Default for CapturePreferences {
         Self {
             default_media: CaptureMediaPreference::Image,
             default_target: CaptureTargetPreference::Region,
+            screenshot_follow_up: CaptureFollowUp::Preview,
+            recording_follow_up: CaptureFollowUp::Preview,
+            preview_seconds: 5,
+            preview_display: CapturePreviewDisplay::CaptureDisplay,
+            copy_screenshot: true,
+            copy_recording: true,
+            screenshot_sound: true,
+            recording_sound: true,
             shortcut: DEFAULT_CAPTURE_SHORTCUT.to_owned(),
         }
     }
@@ -299,6 +334,10 @@ impl UserPreferences {
                         "invalid pen settings, palette or eraser diameter".to_owned(),
                     ));
                 }
+                preferences.capture.preview_seconds = preferences
+                    .capture
+                    .preview_seconds
+                    .clamp(CAPTURE_PREVIEW_MIN_SECONDS, CAPTURE_PREVIEW_MAX_SECONDS);
                 preferences.schema_version = USER_PREFERENCES_SCHEMA_VERSION;
                 Ok(DecodedPreferences {
                     preferences,
@@ -362,6 +401,25 @@ impl UserPreferences {
             }
             PreferenceChange::SetDefaultMedia(media) => self.capture.default_media = media,
             PreferenceChange::SetDefaultTarget(target) => self.capture.default_target = target,
+            PreferenceChange::SetScreenshotFollowUp(follow_up) => {
+                self.capture.screenshot_follow_up = follow_up;
+            }
+            PreferenceChange::SetRecordingFollowUp(follow_up) => {
+                self.capture.recording_follow_up = follow_up;
+            }
+            PreferenceChange::SetCapturePreviewSeconds(seconds) => {
+                self.capture.preview_seconds =
+                    seconds.clamp(CAPTURE_PREVIEW_MIN_SECONDS, CAPTURE_PREVIEW_MAX_SECONDS);
+            }
+            PreferenceChange::SetCapturePreviewDisplay(display) => {
+                self.capture.preview_display = display;
+            }
+            PreferenceChange::SetCopyScreenshot(enabled) => self.capture.copy_screenshot = enabled,
+            PreferenceChange::SetCopyRecording(enabled) => self.capture.copy_recording = enabled,
+            PreferenceChange::SetScreenshotSound(enabled) => {
+                self.capture.screenshot_sound = enabled
+            }
+            PreferenceChange::SetRecordingSound(enabled) => self.capture.recording_sound = enabled,
             PreferenceChange::SetCaptureShortcut(shortcut) => self.capture.shortcut = shortcut,
             PreferenceChange::SetScreenshotAutoSave(enabled) => self.screenshot.auto_save = enabled,
             PreferenceChange::SetScreenshotFolder(folder) => self.screenshot.folder = folder,
@@ -415,6 +473,14 @@ pub enum PreferenceChange {
     RemovePenSwatch(PenSwatch),
     SetDefaultMedia(CaptureMediaPreference),
     SetDefaultTarget(CaptureTargetPreference),
+    SetScreenshotFollowUp(CaptureFollowUp),
+    SetRecordingFollowUp(CaptureFollowUp),
+    SetCapturePreviewSeconds(u8),
+    SetCapturePreviewDisplay(CapturePreviewDisplay),
+    SetCopyScreenshot(bool),
+    SetCopyRecording(bool),
+    SetScreenshotSound(bool),
+    SetRecordingSound(bool),
     SetCaptureShortcut(String),
     SetScreenshotAutoSave(bool),
     SetScreenshotFolder(Option<PathBuf>),
@@ -712,6 +778,124 @@ mod tests {
         let bytes = preferences.to_pretty_json().unwrap();
         assert_eq!(
             UserPreferences::decode_json(&bytes).unwrap().preferences,
+            preferences
+        );
+    }
+
+    #[test]
+    fn screenshot_follow_up_defaults_for_existing_profiles_and_persists_editor_mode() {
+        let mut previous = serde_json::to_value(UserPreferences::default()).unwrap();
+        previous["schema_version"] = 7.into();
+        previous["capture"]
+            .as_object_mut()
+            .unwrap()
+            .remove("screenshot_follow_up");
+        let decoded =
+            UserPreferences::decode_json(&serde_json::to_vec(&previous).unwrap()).unwrap();
+        assert_eq!(decoded.migrated_from, Some(7));
+        let mut preferences = decoded.preferences;
+        assert_eq!(
+            preferences.capture.screenshot_follow_up,
+            CaptureFollowUp::Preview
+        );
+        assert!(preferences.apply(PreferenceChange::SetScreenshotFollowUp(
+            CaptureFollowUp::Editor
+        )));
+        assert_eq!(
+            UserPreferences::decode_json(&preferences.to_pretty_json().unwrap())
+                .unwrap()
+                .preferences,
+            preferences
+        );
+    }
+
+    #[test]
+    fn capture_feedback_preferences_migrate_and_persist_independently() {
+        let mut previous = serde_json::to_value(UserPreferences::default()).unwrap();
+        previous["schema_version"] = 8.into();
+        let capture = previous["capture"].as_object_mut().unwrap();
+        capture.insert("screenshot_follow_up".to_owned(), "editor".into());
+        for field in [
+            "recording_follow_up",
+            "preview_seconds",
+            "preview_display",
+            "copy_screenshot",
+            "copy_recording",
+            "screenshot_sound",
+            "recording_sound",
+        ] {
+            capture.remove(field);
+        }
+        let decoded =
+            UserPreferences::decode_json(&serde_json::to_vec(&previous).unwrap()).unwrap();
+        assert_eq!(decoded.migrated_from, Some(8));
+        let mut preferences = decoded.preferences;
+        assert_eq!(
+            preferences.capture.screenshot_follow_up,
+            CaptureFollowUp::Editor
+        );
+        assert_eq!(
+            preferences.capture.recording_follow_up,
+            CaptureFollowUp::Preview
+        );
+        assert_eq!(preferences.capture.preview_seconds, 5);
+        assert!(preferences.capture.copy_screenshot && preferences.capture.copy_recording);
+        assert!(preferences.capture.screenshot_sound && preferences.capture.recording_sound);
+
+        assert!(preferences.apply(PreferenceChange::SetCapturePreviewSeconds(0)));
+        assert_eq!(
+            preferences.capture.preview_seconds,
+            CAPTURE_PREVIEW_MIN_SECONDS
+        );
+        assert!(preferences.apply(PreferenceChange::SetCapturePreviewSeconds(u8::MAX)));
+        assert_eq!(
+            preferences.capture.preview_seconds,
+            CAPTURE_PREVIEW_MAX_SECONDS
+        );
+        assert!(preferences.apply(PreferenceChange::SetRecordingFollowUp(
+            CaptureFollowUp::None
+        )));
+        assert!(preferences.apply(PreferenceChange::SetCopyScreenshot(false)));
+        assert!(preferences.apply(PreferenceChange::SetRecordingSound(false)));
+        assert!(preferences.capture.copy_recording);
+        assert!(preferences.capture.screenshot_sound);
+        assert_eq!(
+            preferences.capture.screenshot_follow_up,
+            CaptureFollowUp::Editor
+        );
+        assert_eq!(
+            UserPreferences::decode_json(&preferences.to_pretty_json().unwrap())
+                .unwrap()
+                .preferences,
+            preferences
+        );
+    }
+
+    #[test]
+    fn preview_display_defaults_to_capture_display_when_migrating_v9() {
+        let mut previous = serde_json::to_value(UserPreferences::default()).unwrap();
+        previous["schema_version"] = 9.into();
+        previous["capture"]
+            .as_object_mut()
+            .unwrap()
+            .remove("preview_display");
+        let decoded =
+            UserPreferences::decode_json(&serde_json::to_vec(&previous).unwrap()).unwrap();
+        assert_eq!(decoded.migrated_from, Some(9));
+        let mut preferences = decoded.preferences;
+        assert_eq!(
+            preferences.capture.preview_display,
+            CapturePreviewDisplay::CaptureDisplay
+        );
+        assert!(
+            preferences.apply(PreferenceChange::SetCapturePreviewDisplay(
+                CapturePreviewDisplay::Primary
+            ))
+        );
+        assert_eq!(
+            UserPreferences::decode_json(&preferences.to_pretty_json().unwrap())
+                .unwrap()
+                .preferences,
             preferences
         );
     }

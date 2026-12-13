@@ -324,9 +324,13 @@ fn view(state: &ControllerState, cx: &mut Cx<ControllerState>) -> El {
     let detail = status.detail();
     pill = pill.child(
         row()
+            .key("recording-drag-handle")
             .grow(1.0)
+            .h_full()
             .gap(7.0)
             .center_y()
+            .cursor(Cursor::Grab)
+            .window_drag()
             .child(
                 el().size(8.0, 8.0)
                     .radius(4.0)
@@ -495,7 +499,21 @@ mod tests {
         assert!(tree.contains("01:01"));
         assert!(tree.contains("Pause recording"));
 
+        let (x, y) = runtime
+            .find("recording-phase")
+            .expect("visible recording status");
+        runtime.pointer_move(x, y);
+        assert_eq!(runtime.cursor(), Cursor::Grab);
+        runtime.pointer_down(x, y);
+        assert_eq!(
+            runtime.take_titlebar_action(),
+            Some(rune::TitlebarAction::Drag)
+        );
+        runtime.pointer_up(x, y);
+        assert!(receiver.try_recv().is_err());
+
         press(&mut runtime, "toggle-recording-pause");
+        assert_eq!(runtime.take_titlebar_action(), None);
         assert_eq!(
             receiver.try_recv().unwrap(),
             UiIntent::Recording {
