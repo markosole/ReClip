@@ -135,15 +135,17 @@ function Stop-TestProcess {
 }
 
 function New-DesktopSession {
-    param([string]$Executable, [string]$Directory, [switch]$Editor, [switch]$AnnotationFixture, [string]$Profile, [switch]$StressCanvas)
+    param([string]$Executable, [string]$Directory, [switch]$Editor, [switch]$AnnotationFixture, [string]$Profile, [switch]$StressCanvas, [switch]$TrayLauncher)
     if (!$Profile) { $Profile = Join-Path $Directory 'profile' }
     New-Item -ItemType Directory -Force $profile | Out-Null
     $flags = @('--theme', 'light', '--size', '1152x860', '--verification-session', '--verification-keep-running')
+    if ($TrayLauncher) { $flags = @('--theme', 'light', '--verification-session') }
     if ($Editor) { $flags += @('--scene', 'editor-light') }
     if ($AnnotationFixture) { $flags += '--verification-annotation-fixture' }
     $app = Start-TestProcess $Executable $flags (Join-Path $Directory 'app.log') @{
         RUNESHOT_VERIFICATION_PROFILE = $profile
         RUNESHOT_VERIFICATION_STRESS_CANVAS = $(if ($StressCanvas) { '1' } else { $null })
+        RUNESHOT_VERIFICATION_TRAY_LAUNCHER = $(if ($TrayLauncher) { '1' } else { $null })
         RUNE_FRAME_LOG = Join-Path $Directory 'frames.jsonl'
         RUNE_WIN32_DISABLE_STAGED_RESIZE = $null
     }

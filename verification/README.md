@@ -45,6 +45,7 @@ pwsh -NoProfile -STA -File .\verification\run.ps1 -Tests 'resize,hover' -Executa
 | Case | What it checks |
 | --- | --- |
 | `workspace` | Runs `cargo test --locked --workspace --all-targets`. Covers deterministic domain, editor, selection, layout, accessibility, preferences, rendering, export, and recording tests in the crates. |
+| `launchersettings` | Opens the compact launcher through its Windows tray callback, verifies Settings sizing and focus, and closes and reopens the launcher. |
 | `resize` | Drags the real window bottom and right edges to shrink and grow it. Requires multiple intermediate sizes and the expected final client size. Checks moving and settled edge pixels and the status bar. When Rune logs frames, requires zero frames during one settled idle second. |
 | `hover` | Uses accessible toolbar button bounds to measure visible updates across three controls before resize and immediately after four horizontal and vertical drags. The budget is 125 ms per control by default. |
 | `screenshot` | Captures a suite-owned window on a secondary display when available. Checks both preview display choices, clipboard PNG, dismissal, a two-second timeout, editor opening, and autosave in No feedback mode. |

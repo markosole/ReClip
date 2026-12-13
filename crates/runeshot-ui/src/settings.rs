@@ -421,7 +421,7 @@ pub(super) fn entry_button(palette: &Palette) -> El {
     .gap(6.0)
     .child(icon(Icon::Preferences, palette.accent).size(16.0, 16.0))
     .child(text("Settings").font(palette.label()).a11y_hidden())
-    .on_press(State::show_app_settings)
+    .on_press(State::show_launcher_settings)
 }
 
 pub(super) fn screen(state: &State, palette: &Palette, client_width: f32) -> El {

@@ -63,6 +63,10 @@ namespace RuneShot.Verification
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, string text);
         [DllImport("user32.dll")] private static extern bool EnumWindows(WindowVisitor visitor, IntPtr context);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+        [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
         [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
         [DllImport("user32.dll", SetLastError = true)] private static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll", SetLastError = true)] private static extern bool GetCursorPos(out Point point);
@@ -125,6 +129,53 @@ namespace RuneShot.Verification
             Thread.Sleep(90);
             if (GetForegroundWindow() != hwnd)
                 throw new InvalidOperationException("The fixture could not take focus. Use an unlocked desktop and leave the mouse and keyboard idle.");
+        }
+
+        private static IntPtr OwnedTray(int pid)
+        {
+            // Rune registers this message-only window for the Shell_NotifyIcon callback.
+            IntPtr tray = IntPtr.Zero;
+            while ((tray = FindWindowEx(new IntPtr(-3), tray, "RuneTray", null)) != IntPtr.Zero)
+                if (Owner(tray) == pid) return tray;
+            return IntPtr.Zero;
+        }
+
+        public static bool ActivateTray(int pid)
+        {
+            IntPtr tray = OwnedTray(pid);
+            if (tray == IntPtr.Zero) return false;
+            if (!PostMessage(tray, 0x8001, new UIntPtr(1), new IntPtr(0x0202)))
+                throw new Win32Exception();
+            return true;
+        }
+
+        public static void CloseTray(int pid)
+        {
+            IntPtr tray = OwnedTray(pid);
+            if (tray != IntPtr.Zero) PostMessage(tray, 0x0010, UIntPtr.Zero, IntPtr.Zero);
+        }
+
+        public static void MoveOwnedWindow(int pid, IntPtr hwnd, int x, int y)
+        {
+            if (Owner(hwnd) != pid)
+                throw new InvalidOperationException("The window belongs to another process.");
+            if (!SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, 0x0015))
+                throw new Win32Exception();
+        }
+
+        public static void RequestMaximized(int pid, IntPtr hwnd, bool maximized)
+        {
+            if (Owner(hwnd) != pid)
+                throw new InvalidOperationException("The window belongs to another process.");
+            if (!PostMessage(hwnd, 0x0112, new UIntPtr(maximized ? 0xf030u : 0xf120u), IntPtr.Zero))
+                throw new Win32Exception();
+        }
+
+        public static Rect Outer(IntPtr hwnd)
+        {
+            Rect rect;
+            if (!GetWindowRect(hwnd, out rect)) throw new Win32Exception();
+            return rect;
         }
 
         public static Rect Client(IntPtr hwnd)

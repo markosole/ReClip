@@ -1,3 +1,131 @@
+function Wait-LauncherSize {
+    param([IntPtr]$Window, [int]$Width, [int]$Height)
+    Wait-ForValue "launcher client area of ${Width}x${Height} logical pixels" {
+        $size = [RuneShot.Verification.Native]::Client($Window)
+        $scale = [RuneShot.Verification.Native]::GetDpiForWindow($Window) / 96.0
+        if ([Math]::Abs($size.Width - $Width * $scale) -le 1 -and
+            [Math]::Abs($size.Height - $Height * $scale) -le 1) { $size }
+    }
+}
+
+function Test-LauncherSettings {
+    param($Session)
+    Add-Type -AssemblyName System.Windows.Forms
+    $app = $Session.App
+    $button = [Windows.Automation.ControlType]::Button
+    if (@(Get-AppWindows $app).Count) {
+        throw 'The verification app opened a window before tray activation.'
+    }
+    $null = Wait-ForValue 'the ReClip tray callback' { [RuneShot.Verification.Native]::ActivateTray($app.Id) }
+    $settings = Wait-Control $app 'Settings' $button
+    $window = [IntPtr](Get-AppWindows $app | Select-Object -First 1).Current.NativeWindowHandle
+    $compact = Wait-LauncherSize $window 400 300
+    [RuneShot.Verification.Native]::Focus($window)
+
+    Press-Control $app 'Window' ([Windows.Automation.ControlType]::RadioButton)
+    $null = Wait-LauncherSize $window 400 300
+    Click-Control $app $settings
+    $back = Wait-Control $app 'Back' $button
+    $null = Wait-Control $app 'Images'
+    if ($window -ne [IntPtr](Get-AppWindows $app | Select-Object -First 1).Current.NativeWindowHandle) {
+        throw 'Settings opened in a different window.'
+    }
+    $expanded = Wait-LauncherSize $window 800 560
+
+    $null = [RuneShot.Verification.Native]::Drag($window, $false, -160, $false)
+    $null = [RuneShot.Verification.Native]::Drag($window, $true, -160, $false)
+    $null = Wait-LauncherSize $window 800 560
+    $null = [RuneShot.Verification.Native]::Drag($window, $false, 100, $false)
+    Click-Control $app $back
+    $null = Wait-LauncherSize $window 400 300
+    $null = Wait-ForValue 'keyboard focus on the launcher Settings button' {
+        $control = Find-Control $app 'Settings' $button
+        $control -and $control.Current.HasKeyboardFocus
+    }
+
+    $scale = [RuneShot.Verification.Native]::GetDpiForWindow($window) / 96.0
+    $null = [RuneShot.Verification.Native]::Drag($window, $false, [int](500 * $scale), $false)
+    $null = Wait-LauncherSize $window 900 300
+    $settings = Wait-Control $app 'Settings' $button
+    [RuneShot.Verification.Native]::Focus($window)
+    $settings.SetFocus()
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    $null = Wait-Control $app 'Back' $button
+    $null = Wait-LauncherSize $window 900 560
+    [Windows.Forms.SendKeys]::SendWait('{ESC}')
+    $null = Wait-Control $app 'Settings' $button
+    $null = Wait-LauncherSize $window 900 300
+
+    [RuneShot.Verification.Native]::RequestMaximized($app.Id, $window, $true)
+    $null = Wait-ForValue 'the maximized launcher' { [RuneShot.Verification.Native]::IsZoomed($window) }
+    Press-Control $app 'Settings' $button
+    $null = Wait-Control $app 'Back' $button
+    if (![RuneShot.Verification.Native]::IsZoomed($window)) { throw 'Opening Settings restored the maximized window.' }
+    Press-Control $app 'Back' $button
+    $null = Wait-Control $app 'Settings' $button
+    if (![RuneShot.Verification.Native]::IsZoomed($window)) { throw 'Closing Settings restored the maximized window.' }
+
+    Press-Control $app 'Settings' $button
+    $null = Wait-Control $app 'Back' $button
+    [RuneShot.Verification.Native]::RequestMaximized($app.Id, $window, $false)
+    $null = Wait-LauncherSize $window 900 560
+    Press-Control $app 'Back' $button
+    $null = Wait-LauncherSize $window 900 300
+
+    $monitorDpis = [Collections.Generic.List[uint32]]::new()
+    foreach ($display in [Windows.Forms.Screen]::AllScreens) {
+        $area = $display.WorkingArea
+        [RuneShot.Verification.Native]::MoveOwnedWindow($app.Id, $window, ($area.Left + 16), ($area.Top + 16))
+        $null = Wait-ForValue "the launcher on $($display.DeviceName)" {
+            [Windows.Forms.Screen]::FromHandle($window).DeviceName -eq $display.DeviceName
+        }
+        $dpi = [RuneShot.Verification.Native]::GetDpiForWindow($window)
+        $monitorDpis.Add($dpi)
+        $scale = $dpi / 96.0
+        $delta = [int](400 * $scale) - [RuneShot.Verification.Native]::Client($window).Width
+        if ($delta -lt -1) {
+            $null = [RuneShot.Verification.Native]::Drag($window, $false, $delta, $false)
+        }
+        $null = Wait-LauncherSize $window 400 300
+        $client = [RuneShot.Verification.Native]::Client($window)
+        $outer = [RuneShot.Verification.Native]::Outer($window)
+        [RuneShot.Verification.Native]::MoveOwnedWindow(
+            $app.Id, $window, ($area.Right - $outer.Width - 2), ($area.Bottom - $outer.Height - 2))
+        Press-Control $app 'Settings' $button
+        $null = Wait-Control $app 'Back' $button
+        $expectedWidth = [Math]::Min(800, [Math]::Floor(($area.Width - $outer.Width + $client.Width) / $scale))
+        $expectedHeight = [Math]::Min(560, [Math]::Floor(($area.Height - $outer.Height + $client.Height) / $scale))
+        $null = Wait-LauncherSize $window $expectedWidth $expectedHeight
+        $bounds = [RuneShot.Verification.Native]::Outer($window)
+        if ($bounds.Left -lt $area.Left -or $bounds.Top -lt $area.Top -or
+            $bounds.Right -gt $area.Right -or $bounds.Bottom -gt $area.Bottom -or
+            [Windows.Forms.Screen]::FromHandle($window).DeviceName -ne $display.DeviceName) {
+            throw "Settings left the usable area of $($display.DeviceName)."
+        }
+        Press-Control $app 'Back' $button
+        $null = Wait-LauncherSize $window 400 300
+    }
+
+    Press-Control $app 'Settings' $button
+    $null = Wait-Control $app 'Back' $button
+    if (!$app.CloseMainWindow()) { throw 'Could not close the launcher while Settings was open.' }
+    $null = Wait-ForValue 'the launcher to close' { !@(Get-AppWindows $app).Count }
+    $null = Wait-ForValue 'the ReClip tray callback after close' { [RuneShot.Verification.Native]::ActivateTray($app.Id) }
+    $null = Wait-Control $app 'Settings' $button
+    $reopened = [IntPtr](Get-AppWindows $app | Select-Object -First 1).Current.NativeWindowHandle
+    $null = Wait-LauncherSize $reopened 400 300
+    Press-Control $app 'Settings' $button
+    $null = Wait-Control $app 'Back' $button
+    if ($reopened -eq $window) { throw 'The test did not exercise recreation of the native launcher.' }
+
+    [pscustomobject]@{
+        compactClientPixels = @($compact.Width, $compact.Height)
+        expandedClientPixels = @($expanded.Width, $expanded.Height)
+        testedMonitorDpi = @($monitorDpis)
+        recreatedWindow = $true
+    }
+}
+
 function Get-EditorWindow {
     param([Diagnostics.Process]$App)
     $null = Wait-Control $App 'Fit canvas'

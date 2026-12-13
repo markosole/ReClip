@@ -13,6 +13,7 @@ Set-StrictMode -Version 2.0
 
 $catalog = [ordered]@{
     workspace = 'Run the locked Rust workspace and all-target tests.'
+    launchersettings = 'Open the tray Capture launcher and verify window sizes, focus, and reopening Settings.'
     resize = 'Drag the native editor in both axes and sample its moving and settled client edge.'
     hover = 'Measure three consecutive visible button highlights before and after repeated drags.'
     screenshot = 'Capture an owned window, verify its clipboard image, and exercise the screenshot preview.'
@@ -82,12 +83,13 @@ function Invoke-DesktopCase {
         if (!$locked) { throw 'A separate ReClip verification case is using this desktop.' }
         $showEditor = $Name -in @('resize', 'hover')
         $usesDocumentFixture = $Name -in @('annotations', 'canvaslatency', 'canvaslatency4k', 'erasercursor')
-        $session = New-DesktopSession $release $Directory -Editor:$showEditor -AnnotationFixture:$usesDocumentFixture -StressCanvas:($Name -eq 'canvaslatency4k')
-        if ($usesDocumentFixture -or $Name -in @('screenshot', 'recording')) { Confirm-TestOutputProfile $session }
-        if (!$showEditor -and !$usesDocumentFixture) {
+        $session = New-DesktopSession $release $Directory -Editor:$showEditor -AnnotationFixture:$usesDocumentFixture -StressCanvas:($Name -eq 'canvaslatency4k') -TrayLauncher:($Name -eq 'launchersettings')
+        if ($usesDocumentFixture -or $Name -in @('screenshot', 'recording', 'launchersettings')) { Confirm-TestOutputProfile $session }
+        if (!$showEditor -and !$usesDocumentFixture -and $Name -ne 'launchersettings') {
             $fixture = New-CaptureFixture $Directory -Animate:($Name -eq 'recording') -SecondaryDisplay:($Name -eq 'screenshot')
         }
         switch ($Name) {
+            launchersettings { Test-LauncherSettings $session }
             resize { Test-Resize $session }
             hover { Test-Hover $session }
             screenshot { Test-Screenshot $session $fixture }
@@ -111,7 +113,12 @@ function Invoke-DesktopCase {
         throw
     } finally {
         try {
-            if ($session) { Stop-TestProcess $session.App }
+            if ($session) {
+                if ($Name -eq 'launchersettings' -and !$session.App.HasExited) {
+                    [RuneShot.Verification.Native]::CloseTray($session.App.Id)
+                }
+                Stop-TestProcess $session.App
+            }
         } finally {
             try {
                 if ($fixture) { Stop-TestProcess $fixture.Process }

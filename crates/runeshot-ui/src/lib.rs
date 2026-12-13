@@ -584,6 +584,16 @@ impl AutosaveEdits {
     }
 }
 
+struct LauncherSettingsResize(Box<dyn FnMut(bool)>);
+
+impl std::fmt::Debug for LauncherSettingsResize {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LauncherSettingsResize")
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct State {
@@ -638,6 +648,7 @@ pub struct State {
     settings_shortcut_draft: Option<rune::Shortcut>,
     settings_shortcut_recording: bool,
     settings_open: bool,
+    launcher_settings_resize: Option<LauncherSettingsResize>,
     settings_multiple_displays: bool,
     export_dialog_open: bool,
     settings_preferences: UserPreferences,
@@ -722,6 +733,7 @@ impl Default for State {
             settings_shortcut_draft: None,
             settings_shortcut_recording: false,
             settings_open: false,
+            launcher_settings_resize: None,
             settings_multiple_displays: false,
             export_dialog_open: false,
             settings_preferences: UserPreferences::default(),
@@ -1565,6 +1577,23 @@ impl State {
         self.settings_preferences = preferences.clone();
     }
 
+    pub fn set_launcher_settings_resize(&mut self, resize: impl FnMut(bool) + 'static) {
+        self.launcher_settings_resize = Some(LauncherSettingsResize(Box::new(resize)));
+    }
+
+    fn show_launcher_settings(&mut self) {
+        self.show_app_settings();
+        if let Some(resize) = &mut self.launcher_settings_resize {
+            (resize.0)(true);
+        }
+    }
+
+    pub fn restore_launcher_window_size(&mut self) {
+        if let Some(resize) = &mut self.launcher_settings_resize {
+            (resize.0)(false);
+        }
+    }
+
     pub fn show_app_settings(&mut self) {
         self.dismiss_transient_surfaces();
         self.settings_return_focus = None;
@@ -1595,6 +1624,7 @@ impl State {
 
     fn close_app_settings(&mut self, tx: &mut Tx) {
         self.settings_open = false;
+        self.restore_launcher_window_size();
         self.settings_microphone_picker_open = false;
         self.settings_palette_editor = None;
         self.settings_smoothing_preview = None;
@@ -1915,6 +1945,7 @@ impl State {
 
     pub fn show_launcher(&mut self) {
         self.settings_open = false;
+        self.restore_launcher_window_size();
         self.settings_microphone_picker_open = false;
         self.show_empty();
     }
@@ -2038,6 +2069,7 @@ impl State {
     fn start_capture(&mut self, mode: CaptureMode) {
         self.capture_requests = self.capture_requests.saturating_add(1);
         self.settings_open = false;
+        self.restore_launcher_window_size();
         self.dismiss_editor_overlay();
         let intent = CaptureIntent::Begin {
             capture_mode: mode,
@@ -5755,6 +5787,8 @@ pub fn launcher_spec() -> AppSpec<State> {
         ..app_spec()
     }
 }
+
+pub const SETTINGS_LAUNCHER_MIN_SIZE: (u16, u16) = (800, 560);
 
 pub fn app_spec() -> AppSpec<State> {
     AppSpec {

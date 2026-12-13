@@ -8,6 +8,8 @@
 mod document_output;
 mod document_render;
 mod host;
+#[cfg(windows)]
+mod launcher_window;
 mod pixels;
 mod preferences;
 mod recording;

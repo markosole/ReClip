@@ -14,6 +14,9 @@ mod file_publish;
 #[allow(unsafe_code)]
 mod folder_picker;
 mod inventory;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod launcher_window;
 mod metrics;
 mod recording;
 #[cfg(windows)]
@@ -36,6 +39,8 @@ pub use inventory::{
     WindowsInventory, WindowsInventoryError, WindowsInventoryProvider, WindowsInventorySnapshot,
     has_multiple_displays,
 };
+#[cfg(windows)]
+pub use launcher_window::LauncherSettingsSize;
 pub use metrics::{current_adapter_memory, current_process_metrics, current_process_thread_count};
 pub use recording::{
     RecordingAudioStatus, RecordingCodec, RecordingEncoder, RecordingFps, RecordingMicrophone,

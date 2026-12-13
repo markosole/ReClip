@@ -409,7 +409,10 @@ pub fn run() {
         let shared = shared_selection_for_displays(&overlay_displays);
         let recording_available = cfg!(windows) && !displays.is_empty();
 
-        let mut main = App::new(if verification && !verify_capture_flow {
+        let opens_from_tray =
+            !verification || std::env::var_os("RUNESHOT_VERIFICATION_TRAY_LAUNCHER").is_some();
+        let launcher = opens_from_tray || verify_capture_flow;
+        let mut main = App::new(if !launcher {
             runeshot_ui::app_spec()
         } else {
             runeshot_ui::launcher_spec()
@@ -426,7 +429,7 @@ pub fn run() {
                 state
             }
         });
-        if !verification {
+        if opens_from_tray {
             #[cfg(windows)]
             warm_selector_gpu();
             main = main
@@ -440,6 +443,10 @@ pub fn run() {
         } else if verify_capture_flow {
             // A native capture closes the main window before showing the selector.
             main = main.keep_running();
+        }
+        #[cfg(windows)]
+        if launcher {
+            main = crate::launcher_window::configure(main);
         }
         let main_handle = main.handle();
         main_handle.set_color_scheme(native_color_scheme(startup_preferences.appearance.theme));
@@ -518,7 +525,7 @@ pub fn run() {
             annotation_fixture,
             !verification || crate::verification::test_profile().is_some(),
         );
-        if !verification {
+        if opens_from_tray {
             match create_tray(main_handle, intent_sender, recording_available) {
                 Ok(value) => *lock(&tray) = Some(value),
                 Err(error) => eprintln!("ReClip tray unavailable: {error}"),
@@ -1049,6 +1056,9 @@ impl Worker {
         // After a long idle, prepare the renderer while the broker enumerates the desktop.
         #[cfg(windows)]
         warm_selector_gpu();
+        self.handles
+            .main
+            .update(|state, _| state.restore_launcher_window_size());
         self.handles.main.close();
         let inventory = self
             .inventory
