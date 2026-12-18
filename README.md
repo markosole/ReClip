@@ -106,17 +106,36 @@ The native suite covers Windows capture, editor, and recording flows. [Verificat
 
 ### Build the standalone release and installer
 
-Run `build-local.bat` from the repository root to build the standalone Windows x64 executable with a statically linked C runtime. The script copies `reclip.exe` to `artifacts\local` and opens that folder.
+Run `build-local.bat` from the repository root to build the Windows x64 portable EXE and a per-user Windows setup EXE. The script opens `artifacts\local` when both files are ready. Building the setup EXE requires [Inno Setup 6.3 or later](https://jrsoftware.org/inno-setup/downloads). Pass `-InnoSetupCompiler` if `ISCC.exe` is installed in a custom location.
 
 ```powershell
 .\build-local.bat
-$exe = '.\artifacts\local\reclip.exe'
+$exe = '.\artifacts\local\ReClip.exe'
 Get-FileHash -Algorithm SHA256 $exe
 ```
 
-To package the same build as a signed development MSIX for Windows 11, run `.\build-msix.bat -Executable $exe` from the repository root. The package and its public signing certificate are written to `artifacts\msix`.
+For ReClip `2.1.1`, the local build produces `ReClip.exe` and `ReClip_2.1.1_x64-setup.exe`. Run `build-msix.bat` for `ReClip_2.1.1_x64-setup.msix`, or pass `-Executable $exe` to package the portable build already on disk. A development MSIX and its public certificate go to `artifacts\msix\development`. Packages signed with `-Thumbprint` go to `artifacts\msix`. The batch script opens the output folder after packaging. Both batch scripts accept `-OutputDirectory`.
+
+The MSIX manifest uses a four-part version such as `2.1.1.0`. Use `-Version 2.1.1.1` to set a nonzero MSIX revision for a ReClip `2.1.1` executable. The filename then includes the revision.
 
 For local MSIX testing, import the `.cer` file from the same build into **Local Computer → Trusted People** with administrator rights, then open the MSIX again. If that certificate is missing on the build PC, the build prints the exact import command. This resolves App Installer certificate errors such as `0x800B010A` for the self-signed development package. Use a signing certificate trusted by the target devices for distribution. [Microsoft App Installer certificate guidance](https://learn.microsoft.com/en-us/windows/msix/app-installer/troubleshoot-appinstaller-issues#trusted-certificates)
+
+### Publish the Windows 11 MSIX installer
+
+Use `build-msix-bootstrapper.bat` to bundle an existing signed development MSIX, its matching public certificate and the installation helper. The default input is the newest version in `artifacts\msix\development`. For a new release, build and sign the updated source with `build-msix.bat` first. Use an MSIX version of X.Y.Z.0 for the three-part update channel.
+
+Upload `artifacts\msix-bootstrapper\ReClip_X.Y.Z_x64.exe` to the site root. Verify the download before replacing `/version/version.json`. For example, version 1.0.1 uses `{"version":"1.0.1","installerPath":"/ReClip_1.0.1_x64.exe"}`. Builder Manager's ReClip workflow automates these steps. The installer requests administrator approval if the PC needs to trust the development certificate, then opens the MSIX in Windows App Installer.
+
+Publish the updated `landing/index.html` and `landing/public/release.js` together. The updater and landing page also accept the legacy portable URLs described below. Already signed builds retain the updater code they were built with.
+
+### Publish a portable update
+
+ReClip shows its installed version and **Check now** in **Settings → Info**. The startup check is enabled by default and can be turned off there. **Download** opens the versioned Windows x64 executable in the browser. Quit ReClip from the system tray before replacing the running executable.
+
+1. Bump `[workspace.package].version` in `Cargo.toml`, refresh `Cargo.lock` with `cargo update --workspace`, and build the portable x64 release with `.\build-local.bat`.
+2. Run `pwsh -NoProfile -File .\packaging\Stage-Release.ps1 -Executable .\artifacts\local\ReClip.exe`. The script verifies the executable's version and architecture and stages the landing page, `ReClip.exe` alias, versioned EXE, SHA-256 checksum, and manifest in `artifacts\release\<version>`.
+3. Upload the versioned EXE and checksum to `/downloads/` on `reclip.reflect.ba`. Verify the downloaded file against the staged checksum. Upload the landing page, its `public/` assets, and the `ReClip.exe` alias. Keep older versioned downloads available for cached links.
+4. Publish `/version/version.json` last. Serve it over HTTPS with HTTP 200, `Content-Type: application/json`, and `Cache-Control: no-cache`. Check the landing page and use **Check now** in both an older checker-enabled build and the newly published build.
 
 ## Tech stack
 

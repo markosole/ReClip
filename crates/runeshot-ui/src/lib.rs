@@ -41,7 +41,7 @@ pub mod tokens;
 pub mod video_preview;
 
 pub use runeshot_app::{DrawingToolBehavior, EditorWorkspaceMode, UserPreferences};
-pub use settings::{MicrophoneOption, SettingsIntent, SettingsOutput};
+pub use settings::{MicrophoneOption, SettingsIntent, SettingsOutput, UpdateStatus};
 
 use icons::{Icon, icon};
 use responsive::{
@@ -204,6 +204,7 @@ struct Palette {
     control_text: Color,
     muted: Color,
     accent: Color,
+    accent_hover: Color,
     accent_soft: Color,
     accent_text: Color,
     border_strong: Color,
@@ -271,6 +272,7 @@ impl Palette {
                 tokens.text_secondary
             },
             accent: tokens.accent,
+            accent_hover: tokens.accent_hover,
             accent_soft: tokens.selection,
             accent_text: tokens.selection_text,
             border_strong: tokens.border_strong,
@@ -655,6 +657,8 @@ pub struct State {
     settings_microphones: Option<Result<Vec<MicrophoneOption>, String>>,
     settings_microphone_picker_open: bool,
     settings_status: Option<String>,
+    installed_version: &'static str,
+    update_status: Option<UpdateStatus>,
     preview_warning_active: bool,
     document_runtime: Option<DocumentRuntime>,
     intent_sender: Option<Sender<UiIntent>>,
@@ -740,6 +744,8 @@ impl Default for State {
             settings_microphones: None,
             settings_microphone_picker_open: false,
             settings_status: None,
+            installed_version: env!("CARGO_PKG_VERSION"),
+            update_status: None,
             preview_warning_active: false,
             document_runtime: None,
             intent_sender: None,
@@ -1577,15 +1583,12 @@ impl State {
         self.settings_preferences = preferences.clone();
     }
 
-    pub fn set_launcher_settings_resize(&mut self, resize: impl FnMut(bool) + 'static) {
-        self.launcher_settings_resize = Some(LauncherSettingsResize(Box::new(resize)));
-    }
-
-    fn show_launcher_settings(&mut self) {
-        self.show_app_settings();
-        if let Some(resize) = &mut self.launcher_settings_resize {
-            (resize.0)(true);
+    pub fn set_launcher_settings_resize(&mut self, mut resize: impl FnMut(bool) + 'static) {
+        // A tray request can open Settings before Rune creates (or recreates) the window.
+        if self.settings_open {
+            resize(true);
         }
+        self.launcher_settings_resize = Some(LauncherSettingsResize(Box::new(resize)));
     }
 
     pub fn restore_launcher_window_size(&mut self) {
@@ -1601,6 +1604,9 @@ impl State {
         self.settings_preview_duration = None;
         self.clear_shortcut_recording();
         self.settings_open = true;
+        if let Some(resize) = &mut self.launcher_settings_resize {
+            (resize.0)(true);
+        }
         self.request_settings_devices();
     }
 
@@ -1620,6 +1626,14 @@ impl State {
 
     pub fn set_settings_status(&mut self, message: Option<String>) {
         self.settings_status = message;
+    }
+
+    pub fn set_installed_version(&mut self, version: &'static str) {
+        self.installed_version = version;
+    }
+
+    pub fn set_update_status(&mut self, status: UpdateStatus) {
+        self.update_status = Some(status);
     }
 
     fn close_app_settings(&mut self, tx: &mut Tx) {
@@ -5384,6 +5398,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(palette.bg);
+    if let Some(banner) = settings::update_banner(state, &palette) {
+        app = app.child(banner);
+    }
     if state.workspace == WorkspaceState::Editing && !state.canvas_focus_enabled() {
         app = app.child(match state.workspace_mode {
             EditorWorkspaceMode::Standard => editor_toolbar(state, &palette, layout),
@@ -5430,6 +5447,7 @@ fn empty_scene(state: &mut State) {
 
 fn settings_scene(state: &mut State) {
     state.show_empty();
+    state.set_update_status(UpdateStatus::Current);
     state.show_app_settings();
 }
 
@@ -10320,13 +10338,45 @@ mod tests {
     }
 
     #[test]
-    fn settings_info_centers_branding_and_opens_the_author_link() {
+    fn launcher_sizes_settings_for_both_tray_and_in_app_entry() {
+        let (sender, events) = mpsc::channel();
+        let mut state = State::production();
+        // On first tray activation the broker updates state before opening the window.
+        state.show_app_settings();
+        let first = sender.clone();
+        state.set_launcher_settings_resize(move |open| first.send(open).unwrap());
+        assert!(events.try_recv().unwrap());
+
+        let mut runtime = runtime_at(state, true, (800.0, 560.0), 1.0);
+        click(&mut runtime, "settings-back");
+        assert!(!events.try_recv().unwrap());
+        settle(&mut runtime);
+        click(&mut runtime, "app-settings");
+        assert!(events.try_recv().unwrap());
+        runtime.state.show_launcher();
+        assert!(!events.try_recv().unwrap());
+
+        // The tray can also target a live launcher or recreate a closed one.
+        runtime.state.show_app_settings();
+        assert!(events.try_recv().unwrap());
+        runtime.state.restore_launcher_window_size();
+        assert!(!events.try_recv().unwrap());
+        runtime
+            .state
+            .set_launcher_settings_resize(move |open| sender.send(open).unwrap());
+        assert!(events.try_recv().unwrap());
+    }
+
+    #[test]
+    fn settings_info_uses_the_pane_width_and_stays_at_the_top() {
         for (size, dark, text_scale) in [
             ((400.0, 300.0), true, 1.0),
+            ((800.0, 560.0), true, 1.0),
             ((1280.0, 840.0), false, 1.0),
             ((800.0, 560.0), true, 2.0),
         ] {
             let mut state = State::default();
+            state.set_update_status(UpdateStatus::Idle);
             state.show_app_settings();
             let mut runtime = runtime_at(state, dark, size, 1.0);
             runtime.set_system_text_scale(text_scale);
@@ -10334,40 +10384,126 @@ mod tests {
             click(&mut runtime, "settings-info");
             settle(&mut runtime);
 
-            assert_eq!(runtime.state.settings_page, settings::SettingsPage::Info);
-            let [x, y, w, h] = element(&runtime, "settings-scroll").rect;
-            let [content_x, content_y, content_w, content_h] =
-                element(&runtime, "settings-info-content").rect;
-            assert!((content_x + content_w / 2.0 - (x + w / 2.0)).abs() < 1.0);
-            assert!((content_y + content_h / 2.0 - (y + h / 2.0)).abs() < 1.0);
-            let logo = element(&runtime, "settings-info-logo");
-            assert_eq!(logo.visible, logo.rect);
-            assert_eq!(logo.rect[2], if size.0 < 600.0 { 52.0 } else { 76.0 });
-            assert_eq!(logo.rect[2], logo.rect[3]);
-            for key in [
-                "settings-info-name",
-                "settings-info-version",
-                "settings-info-author",
+            let [x, y, w, _] = element(&runtime, "settings-scroll").rect;
+            let [left, top, width, _] = element(&runtime, "settings-info-content").rect;
+            assert!(top >= y && top <= y + 21.0);
+            assert!(left >= x && left + width <= x + w + 1.0);
+            assert!(width >= (w - 50.0).min(859.0));
+            let version = element(&runtime, "settings-info-version").rect;
+            for status in [
+                UpdateStatus::Checking,
+                UpdateStatus::Unavailable,
+                UpdateStatus::Available {
+                    version: "1.10.0".to_owned(),
+                    show_banner: true,
+                },
+                UpdateStatus::Current,
             ] {
-                let item = element(&runtime, key);
-                assert_eq!(item.visible, item.rect, "{key} at {size:?}");
+                runtime.update(move |state, _| state.set_update_status(status));
+                settle(&mut runtime);
+                assert_eq!(element(&runtime, "settings-info-version").rect, version);
+                let check = element(&runtime, "settings-check-updates").rect;
+                let startup = element(&runtime, "settings-update-startup").rect;
+                assert!(check[1] + check[3] <= startup[1]);
+                assert!((startup[2] - width).abs() < 1.0);
             }
-            text_element(&runtime, "ReClip");
-            text_element(&runtime, concat!("Version ", env!("CARGO_PKG_VERSION")));
-            assert_eq!(
-                element(&runtime, "settings-info-author").label.as_deref(),
-                Some("Reflect DEV")
-            );
-
-            runtime.update(|_, tx| tx.focus("settings-info-author", true));
-            settle(&mut runtime);
-            runtime.key(KeyEvent::from(Key::Enter));
-            runtime.frame(0.0);
-            assert_eq!(
-                runtime.take_url_requests(),
-                ["https://github.com/markosole/ReClip"]
-            );
+            if size.0 >= 800.0 && text_scale == 1.0 {
+                for key in [
+                    "settings-info-guides",
+                    "settings-info-github",
+                    "settings-info-author",
+                ] {
+                    let item = element(&runtime, key);
+                    assert_eq!(item.visible, item.rect, "{key} at {size:?}");
+                }
+            }
         }
+    }
+
+    #[test]
+    fn settings_info_links_work_with_and_without_update_support() {
+        for status in [None, Some(UpdateStatus::Current)] {
+            let mut state = State {
+                update_status: status,
+                ..State::default()
+            };
+            state.show_app_settings();
+            let mut runtime = runtime_at(state, true, (800.0, 560.0), 1.0);
+            click(&mut runtime, "settings-info");
+            settle(&mut runtime);
+            text_element(&runtime, "Help & updates");
+            text_element(&runtime, concat!("ReClip ", env!("CARGO_PKG_VERSION")));
+            text_element(&runtime, "Reflect DEV");
+            for (key, url) in [
+                ("settings-info-guides", "https://reclip.reflect.ba/guides"),
+                (
+                    "settings-info-github",
+                    "https://github.com/markosole/ReClip",
+                ),
+                ("settings-info-author", "https://reflect.ba/"),
+            ] {
+                runtime.update(move |_, tx| tx.focus(key, true));
+                settle(&mut runtime);
+                runtime.key(KeyEvent::from(Key::Enter));
+                runtime.frame(0.0);
+                assert_eq!(runtime.take_url_requests(), [url]);
+            }
+        }
+    }
+
+    #[test]
+    fn settings_checks_for_updates_and_keeps_download_after_banner_dismissal() {
+        let (sender, intents) = mpsc::channel();
+        let mut state = State::with_intent_sender(sender);
+        state.set_installed_version("1.9.9");
+        state.set_update_status(UpdateStatus::Idle);
+        state.show_app_settings();
+        let mut runtime = runtime_at(state, true, (800.0, 560.0), 1.0);
+        click(&mut runtime, "settings-info");
+        text_element(&runtime, "ReClip 1.9.9");
+        let _ = intents.try_iter().count();
+
+        click(&mut runtime, "settings-check-updates");
+        assert_eq!(
+            intents.try_recv().unwrap(),
+            UiIntent::Settings(SettingsIntent::CheckForUpdates { manual: true })
+        );
+        assert!(!element(&runtime, "settings-check-updates").focusable);
+
+        runtime.update(|state, _| state.set_update_status(UpdateStatus::Unavailable));
+        settle(&mut runtime);
+        text_element(&runtime, "Unable to check for updates. Try again later.");
+        assert!(element(&runtime, "settings-check-updates").focusable);
+        runtime.update(|state, _| state.set_update_status(UpdateStatus::Current));
+        settle(&mut runtime);
+        text_element(&runtime, "You are up to date.");
+
+        runtime.update(|state, _| {
+            state.set_update_status(UpdateStatus::Available {
+                version: "1.10.0".to_owned(),
+                show_banner: true,
+            });
+        });
+        settle(&mut runtime);
+        text_element(&runtime, "ReClip 1.10.0 is available.");
+        assert!(runtime.find("update-banner").is_none());
+        assert!(runtime.find("settings-download-update").is_some());
+        click(&mut runtime, "update-banner-dismiss");
+        assert_eq!(
+            intents.try_recv().unwrap(),
+            UiIntent::Settings(SettingsIntent::DismissUpdate)
+        );
+        assert!(runtime.find("update-banner-dismiss").is_none());
+        click(&mut runtime, "settings-download-update");
+        assert_eq!(
+            intents.try_recv().unwrap(),
+            UiIntent::Settings(SettingsIntent::OpenUpdateDownload { document_id: None })
+        );
+        click(&mut runtime, "settings-update-startup");
+        assert_eq!(
+            intents.try_recv().unwrap(),
+            UiIntent::Preference(PreferenceChange::SetCheckUpdatesOnStartup(false))
+        );
     }
 
     #[test]

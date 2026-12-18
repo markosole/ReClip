@@ -13,13 +13,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1')
-
-function Invoke-BuildTool([string] $Tool, [string[]] $Arguments) {
-    & $Tool @Arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "$([IO.Path]::GetFileName($Tool)) failed with exit code $LASTEXITCODE."
-    }
-}
+. (Join-Path $PSScriptRoot 'ReClip-Build.ps1')
 
 function Get-SdkToolDirectory {
     $roots = 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots'
@@ -35,19 +29,6 @@ function Get-SdkToolDirectory {
         if ($sdk) { return (Join-Path $sdk.FullName 'x64') }
     }
     throw 'Install a Windows 11 SDK with MakeAppx, MakePri, and SignTool, then rerun build-msix.bat.'
-}
-
-function Assert-X64Executable([string] $Path) {
-    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
-    try {
-        if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Missing Windows executable header.' }
-        $reader.BaseStream.Position = 0x3c
-        $reader.BaseStream.Position = $reader.ReadUInt32()
-        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
-            throw 'The MSIX requires an x64 Windows executable.'
-        }
-    }
-    finally { $reader.Dispose() }
 }
 
 function Confirm-PackageSigner([string] $Path, [string] $ExpectedThumbprint) {
@@ -89,35 +70,20 @@ try {
         throw '-MachineCertificate requires -Thumbprint.'
     }
     $sdk = Get-SdkToolDirectory
-    if (!$Version) {
-        $workspacePackage = (Get-Content (Join-Path $appDirectory 'Cargo.toml') -Raw) -split '(?m)^\[workspace\.package\]\s*$', 2
-        if ($workspacePackage.Count -ne 2 -or $workspacePackage[1] -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') {
-            throw 'Specify a four-part MSIX version with -Version.'
-        }
-        $Version = "$($Matches[1]).0"
-    }
-    if ($Version -notmatch '^\d{1,5}(\.\d{1,5}){3}$' -or
+    if (!$Executable) { $Executable = Build-ReClipExecutable $appDirectory }
+    $Executable = (Resolve-Path -LiteralPath $Executable).Path
+    $appVersion = Get-ReClipExecutableVersion $Executable
+    if (!$Version) { $Version = "$appVersion.0" }
+    if ($Version -notmatch '^[0-9]{1,5}(\.[0-9]{1,5}){3}\z' -or
         [version]$Version -eq [version]'0.0.0.0' -or
         @($Version.Split('.') | Where-Object { [int]$_ -gt 65535 }).Count -gt 0) {
         throw 'The MSIX version must have four parts from 0 through 65535 and cannot be 0.0.0.0.'
     }
-    if (!$Executable) {
-        $targetDirectory = Join-Path $appDirectory 'target\msix'
-        $previousFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
-        $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "$previousFlags -C target-feature=+crt-static".Trim()
-        Push-Location $appDirectory
-        try {
-            Invoke-BuildTool 'cargo' @('build', '--locked', '--release', '-p', 'runeshot-desktop',
-                '--target', 'x86_64-pc-windows-msvc', '--target-dir', $targetDirectory)
-        }
-        finally {
-            Pop-Location
-            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $previousFlags
-        }
-        $Executable = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\release\reclip.exe'
+    $packageVersion = [version]$Version
+    if ($packageVersion.ToString(3) -ne $appVersion) {
+        throw "The first three MSIX version components must match the ReClip executable version ($appVersion)."
     }
-    $Executable = (Resolve-Path -LiteralPath $Executable).Path
-    Assert-X64Executable $Executable
+    $filenameVersion = if ($packageVersion.Revision -eq 0) { $appVersion } else { $packageVersion.ToString() }
 
     $development = !$Thumbprint
     $store = if ($MachineCertificate) { 'Cert:\LocalMachine\My' } else { 'Cert:\CurrentUser\My' }
@@ -147,23 +113,26 @@ try {
         throw 'The selected certificate must be valid and have an accessible signing key.'
     }
 
-    if (!$OutputDirectory) { $OutputDirectory = Join-Path $appDirectory 'artifacts\msix' }
-    $stageParent = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
+    if (!$OutputDirectory) {
+        $relativeOutput = if ($development) { 'artifacts\msix\development' } else { 'artifacts\msix' }
+        $OutputDirectory = Join-Path $appDirectory $relativeOutput
+    }
+    $stageParent = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+    $null = [IO.Directory]::CreateDirectory($stageParent)
     $stageName = '.runeshot-msix-' + [guid]::NewGuid().ToString('N')
     $stageDirectory = (New-Item -ItemType Directory -Path (Join-Path $stageParent $stageName)).FullName
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Assets') -Destination $stageDirectory -Recurse
     Copy-Item -LiteralPath $Executable -Destination (Join-Path $stageDirectory 'ReClip.exe')
     [xml]$manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'AppxManifest.xml') -Raw
     $manifest.Package.Identity.SetAttribute('Publisher', $certificate.Subject)
-    $manifest.Package.Identity.SetAttribute('Version', $Version)
+    $manifest.Package.Identity.SetAttribute('Version', $packageVersion.ToString())
     $manifestPath = Join-Path $stageDirectory 'AppxManifest.xml'
     $manifest.Save($manifestPath)
     Invoke-BuildTool (Join-Path $sdk 'MakePri.exe') @('new', '/pr', $stageDirectory,
         '/cf', (Join-Path $PSScriptRoot 'priconfig.xml'), '/mn', $manifestPath,
         '/of', (Join-Path $stageDirectory 'resources.pri'))
 
-    $suffix = if ($development) { '-development' } else { '' }
-    $packageName = "ReClip-$Version-x64$suffix.msix"
+    $packageName = "ReClip_${filenameVersion}_x64-setup.msix"
     $temporaryPackage = Join-Path $stageParent "$stageName.msix"
     Invoke-BuildTool (Join-Path $sdk 'MakeAppx.exe') @('pack', '/d', $stageDirectory, '/p', $temporaryPackage, '/h', 'SHA256')
     $signArguments = @('sign', '/fd', 'SHA256', '/s', 'My', '/sha1', $certificate.Thumbprint)

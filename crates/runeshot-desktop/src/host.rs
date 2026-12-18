@@ -36,7 +36,7 @@ use runeshot_ui::recording_controller::{
 };
 use runeshot_ui::{
     AutosaveEdits, CaptureIntent, CaptureMode, EditorIntent, SelectionMode, SettingsIntent,
-    SettingsOutput, State, ThemeMode, UiIntent,
+    SettingsOutput, State, ThemeMode, UiIntent, UpdateStatus,
 };
 
 use crate::document_output::{
@@ -45,6 +45,7 @@ use crate::document_output::{
 };
 use crate::preferences::{PreferenceBroker, SettingsStore};
 use crate::recording::{ControllerAvailability, RecordingSession, RecordingUpdate};
+use crate::updates::{self, UpdateController};
 use crate::{
     CaptureSelection, DisplaySurface, DocumentRenderQueue, RenderPurpose, RenderQueueLimits,
     captured_surface_owned, compose_selection, physical_rect,
@@ -251,6 +252,7 @@ struct Worker {
     folder_dialog_open: bool,
     preferences: PreferenceBroker<SettingsStore>,
     preference_warning: Option<String>,
+    updates: UpdateController,
 }
 
 struct DocumentReady {
@@ -426,6 +428,10 @@ pub fn run() {
                     state = state.with_recording_available();
                 }
                 state.apply_preferences(&startup_preferences);
+                state.set_installed_version(updates::INSTALLED_VERSION);
+                if updates::SUPPORTED {
+                    state.set_update_status(UpdateStatus::Idle);
+                }
                 state
             }
         });
@@ -526,10 +532,21 @@ pub fn run() {
             !verification || crate::verification::test_profile().is_some(),
         );
         if opens_from_tray {
-            match create_tray(main_handle, intent_sender, recording_available) {
+            match create_tray(
+                main_handle.clone(),
+                intent_sender.clone(),
+                recording_available,
+            ) {
                 Ok(value) => *lock(&tray) = Some(value),
                 Err(error) => eprintln!("ReClip tray unavailable: {error}"),
             }
+        }
+        if updates::SUPPORTED && !verification && startup_preferences.check_updates_on_startup {
+            main_handle.update(move |_, _| {
+                let _ = intent_sender.send(UiIntent::Settings(SettingsIntent::CheckForUpdates {
+                    manual: false,
+                }));
+            });
         }
         windows
     });
@@ -699,6 +716,7 @@ fn spawn_worker(
                 folder_dialog_open: false,
                 preferences,
                 preference_warning,
+                updates: UpdateController::default(),
             };
             if let Some(warning) = worker.preference_warning.clone() {
                 worker
@@ -1707,6 +1725,7 @@ impl Worker {
         let ready_sender = self.document_ready_sender.clone();
         let preferences = self.preferences.snapshot().clone();
         let recording_supported = self.handles.recording_controller.is_some();
+        let update_status = updates::SUPPORTED.then(|| self.updates.status());
         let (status, editor_edits) = if let Some(output) = output {
             let edits = output.autosave.map(|autosave| {
                 let edits = autosave.edits.clone();
@@ -1734,6 +1753,10 @@ impl Worker {
                         state = state.with_recording_available();
                     }
                     state.apply_preferences(&preferences);
+                    state.set_installed_version(updates::INSTALLED_VERSION);
+                    if let Some(status) = update_status {
+                        state.set_update_status(status);
+                    }
                     if let Some(edits) = editor_edits {
                         state.enable_capture_autosave(edits);
                     }
@@ -1764,10 +1787,14 @@ impl Worker {
         {
             if initial_preview_required(self.document_registry.route(document_id)) {
                 let preferences = self.preferences.snapshot().clone();
+                let update_status = updates::SUPPORTED.then(|| self.updates.status());
                 app.update(move |state, _| {
                     state.workspace_mode = preferences.editor.workspace_mode;
                     state.theme_mode = ui_theme(preferences.appearance.theme);
                     state.sync_settings_preferences(&preferences);
+                    if let Some(status) = update_status {
+                        state.set_update_status(status);
+                    }
                 });
                 self.document_apps.insert(document_id, app);
                 if let Err(error) = self.document_registry.mark_open(document_id) {
@@ -2350,8 +2377,58 @@ impl Worker {
         }
     }
 
+    fn sync_update_status(&self) {
+        for app in std::iter::once(&self.handles.main).chain(self.document_apps.values()) {
+            let status = self.updates.status();
+            app.update(move |state, _| state.set_update_status(status));
+        }
+    }
+
+    fn check_for_updates(&mut self, manual: bool) {
+        if !updates::SUPPORTED || !self.updates.begin(manual) {
+            return;
+        }
+        self.sync_update_status();
+        let sender = self.handles.intent_sender.clone();
+        if std::thread::Builder::new()
+            .name("reclip-update-check".to_owned())
+            .spawn(move || {
+                let body = updates::fetch_manifest();
+                let _ = sender.send(UiIntent::Settings(SettingsIntent::UpdateManifestFetched(
+                    body,
+                )));
+            })
+            .is_err()
+        {
+            self.updates.finish(None);
+            self.sync_update_status();
+        }
+    }
+
     fn handle_settings_intent(&mut self, intent: SettingsIntent) {
         match intent {
+            SettingsIntent::CheckForUpdates { manual } => self.check_for_updates(manual),
+            SettingsIntent::UpdateManifestFetched(body) => {
+                self.updates.finish(body.as_deref());
+                self.sync_update_status();
+            }
+            SettingsIntent::DismissUpdate => {
+                self.updates.dismiss();
+                self.sync_update_status();
+            }
+            SettingsIntent::OpenUpdateDownload { document_id } => {
+                if let Some(url) = self.updates.download_url()
+                    && let Some(app) = self.settings_app(document_id)
+                {
+                    app.update(move |state, tx| {
+                        if let Err(error) = tx.open_url(&url) {
+                            state.set_settings_status(Some(format!(
+                                "Could not open the download: {error}"
+                            )));
+                        }
+                    });
+                }
+            }
             SettingsIntent::SaveCaptureShortcut {
                 document_id,
                 shortcut,
