@@ -9,7 +9,7 @@ use thiserror::Error;
 mod pen;
 pub use pen::{MAX_PEN_SWATCH_NAME_CHARS, MAX_PEN_SWATCHES, PenPreferences, PenSwatch};
 
-pub const USER_PREFERENCES_SCHEMA_VERSION: u32 = 10;
+pub const USER_PREFERENCES_SCHEMA_VERSION: u32 = 11;
 pub const DEFAULT_CAPTURE_SHORTCUT: &str = "ctrl+alt+s";
 pub const CAPTURE_PREVIEW_MIN_SECONDS: u8 = 1;
 pub const CAPTURE_PREVIEW_MAX_SECONDS: u8 = 30;
@@ -295,6 +295,12 @@ pub struct UserPreferences {
     pub screenshot: ScreenshotPreferences,
     #[serde(default)]
     pub recording: RecordingPreferences,
+    #[serde(default = "default_check_updates_on_startup")]
+    pub check_updates_on_startup: bool,
+}
+
+const fn default_check_updates_on_startup() -> bool {
+    true
 }
 
 impl Default for UserPreferences {
@@ -306,6 +312,7 @@ impl Default for UserPreferences {
             capture: CapturePreferences::default(),
             screenshot: ScreenshotPreferences::default(),
             recording: RecordingPreferences::default(),
+            check_updates_on_startup: default_check_updates_on_startup(),
         }
     }
 }
@@ -359,6 +366,9 @@ impl UserPreferences {
     pub fn apply(&mut self, change: PreferenceChange) -> bool {
         let before = self.clone();
         match change {
+            PreferenceChange::SetCheckUpdatesOnStartup(enabled) => {
+                self.check_updates_on_startup = enabled;
+            }
             PreferenceChange::SetTheme(theme) => self.appearance.theme = theme,
             PreferenceChange::SetWorkspaceMode(mode) => self.editor.workspace_mode = mode,
             PreferenceChange::SetDrawingToolBehavior(behavior) => {
@@ -455,6 +465,7 @@ pub struct DecodedPreferences {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PreferenceChange {
+    SetCheckUpdatesOnStartup(bool),
     SetTheme(ThemePreference),
     SetWorkspaceMode(EditorWorkspaceMode),
     SetDrawingToolBehavior(DrawingToolBehavior),
@@ -970,6 +981,23 @@ mod tests {
             preferences.recording.folder,
             Some(PathBuf::from("recordings"))
         );
+    }
+
+    #[test]
+    fn startup_update_preference_defaults_for_existing_settings_and_persists() {
+        let mut old = serde_json::to_value(UserPreferences::default()).unwrap();
+        old["schema_version"] = 10.into();
+        old.as_object_mut()
+            .unwrap()
+            .remove("check_updates_on_startup");
+        let decoded = UserPreferences::decode_json(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(decoded.migrated_from, Some(10));
+        let mut preferences = decoded.preferences;
+        assert!(preferences.check_updates_on_startup);
+        assert!(preferences.apply(PreferenceChange::SetCheckUpdatesOnStartup(false)));
+        let restored =
+            UserPreferences::decode_json(&preferences.to_pretty_json().unwrap()).unwrap();
+        assert!(!restored.preferences.check_updates_on_startup);
     }
 
     #[test]

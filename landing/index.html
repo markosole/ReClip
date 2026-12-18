@@ -4,10 +4,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#080c14">
-    <meta name="description" content="Capture, annotate, and record your screen with ReClip, a portable Windows app that works offline.">
+    <meta name="description" content="Capture, annotate, and record your screen with ReClip, a Windows app that works offline.">
     <meta property="og:type" content="website">
     <meta property="og:title" content="ReClip — Screen capture for Windows">
-    <meta property="og:description" content="Take screenshots, mark them up, and record your screen. One portable Windows app that works offline.">
+    <meta property="og:description" content="Take screenshots, mark them up, and record your screen. One Windows app that works offline.">
     <meta property="og:url" content="https://reclip.reflect.ba/">
     <meta property="og:image" content="https://reclip.reflect.ba/public/reclip-preview.jpg">
     <meta property="og:image:alt" content="ReClip selecting a screen region and annotating a screenshot">
@@ -17,6 +17,7 @@
     <link rel="icon" href="public/reclip.svg" type="image/svg+xml">
     <link rel="stylesheet" href="public/styles.css">
     <script src="public/preview.js" defer></script>
+    <script src="public/release.js" defer></script>
   </head>
   <body id="top">
     <svg class="icon-set" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -74,10 +75,10 @@
             <p class="eyebrow">Screen capture for Windows</p>
             <h1 id="hero-title">Capture.<br>Annotate.<br><span>Record.</span></h1>
             <p class="hero-description">
-              Take screenshots, mark them up, and record your screen in one portable Windows app.
+              Take screenshots, mark them up, and record your screen in one Windows app.
             </p>
             <div class="hero-actions">
-              <a class="button button-primary" href="ReClip.exe" download>
+              <a class="button button-primary" data-installer href="ReClip.exe" download>
                 <svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg>
                 Download for Windows
               </a>
@@ -85,7 +86,7 @@
                 See features <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg>
               </a>
             </div>
-            <p class="platform">Windows 10 22H2 or Windows 11 · x64</p>
+            <p class="platform"><span data-package-type>Windows x64</span> · Version <span data-release-version>0.1.0</span></p>
           </div>
 
           <figure class="hero-preview">
@@ -151,14 +152,15 @@
         <div class="download-panel">
           <div>
             <h2 id="download-title">Get ReClip for Windows.</h2>
-            <p>Run it from any folder, then press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>S</kbd> to capture.</p>
+            <p>Open ReClip and press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>S</kbd> to capture.</p>
+            <p data-install-note hidden>Setup may ask for administrator approval to trust the bundled development certificate for the whole PC. Finish installation in Windows App Installer.</p>
           </div>
           <div class="download-action">
-            <a class="button button-primary" href="ReClip.exe" download>
+            <a class="button button-primary" data-installer href="ReClip.exe" download>
               <svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg>
-              Download ReClip.exe
+              Download ReClip
             </a>
-            <p class="platform">Windows x64 · Portable executable</p>
+            <p class="platform"><span data-package-type>Windows x64</span> · Version <span data-release-version>0.1.0</span></p>
           </div>
         </div>
       </section>

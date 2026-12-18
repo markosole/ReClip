@@ -13,6 +13,7 @@ mod launcher_window;
 mod pixels;
 mod preferences;
 mod recording;
+mod updates;
 mod verification;
 mod video_preview;
 

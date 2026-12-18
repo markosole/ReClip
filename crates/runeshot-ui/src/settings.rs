@@ -34,6 +34,14 @@ pub struct MicrophoneOption {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SettingsIntent {
+    CheckForUpdates {
+        manual: bool,
+    },
+    UpdateManifestFetched(Option<Vec<u8>>),
+    DismissUpdate,
+    OpenUpdateDownload {
+        document_id: Option<DocumentId>,
+    },
     SaveCaptureShortcut {
         document_id: Option<DocumentId>,
         shortcut: String,
@@ -61,6 +69,15 @@ pub enum SettingsIntent {
         document_id: Option<DocumentId>,
         result: Result<(), String>,
     },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UpdateStatus {
+    Idle,
+    Checking,
+    Current,
+    Available { version: String, show_banner: bool },
+    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -171,13 +188,7 @@ impl SettingsLayout<'_> {
         )
     }
 
-    fn toggle(
-        self,
-        key: &'static str,
-        label: &'static str,
-        enabled: bool,
-        change: fn(bool) -> PreferenceChange,
-    ) -> El {
+    fn switch_track(self, enabled: bool) -> El {
         let track = if enabled {
             self.palette.accent
         } else {
@@ -197,17 +208,26 @@ impl SettingsLayout<'_> {
             .radius(10.0)
             .fill(track)
             .border(1.0, self.palette.border_strong);
-        let track = if enabled {
+        if enabled {
             track.child(spacer).child(knob)
         } else {
             track.child(knob).child(spacer)
-        };
+        }
+    }
+
+    fn toggle(
+        self,
+        key: &'static str,
+        label: &'static str,
+        enabled: bool,
+        change: fn(bool) -> PreferenceChange,
+    ) -> El {
         self.control(key, label)
             .role("checkbox")
             .checked(enabled)
             .min_w(102.0)
             .gap(8.0)
-            .child(track.a11y_hidden())
+            .child(self.switch_track(enabled).a11y_hidden())
             .child(
                 text(if enabled { "On" } else { "Off" })
                     .font(self.palette.label())
@@ -421,7 +441,7 @@ pub(super) fn entry_button(palette: &Palette) -> El {
     .gap(6.0)
     .child(icon(Icon::Preferences, palette.accent).size(16.0, 16.0))
     .child(text("Settings").font(palette.label()).a11y_hidden())
-    .on_press(State::show_launcher_settings)
+    .on_press(State::show_app_settings)
 }
 
 pub(super) fn screen(state: &State, palette: &Palette, client_width: f32) -> El {
@@ -439,17 +459,14 @@ pub(super) fn screen(state: &State, palette: &Palette, client_width: f32) -> El 
         SettingsPage::Defaults => defaults(layout, state),
         SettingsPage::Appearance => appearance(layout, state),
         SettingsPage::Colors => color_palette::screen(layout, state),
-        SettingsPage::Info => info(palette, compact),
+        SettingsPage::Info => info(layout, state),
     };
     let content = col()
         .w_full()
         .px(if compact { 10.0 } else { 24.0 })
-        .py(if compact { 12.0 } else { 20.0 });
-    let content = if state.settings_page == SettingsPage::Info {
-        content.h_full().center().child(body)
-    } else {
-        content.center_y().child(body.w_full().max_w(860.0))
-    };
+        .py(if compact { 12.0 } else { 20.0 })
+        .center_y()
+        .child(body.w_full().max_w(860.0));
     let mut header = row()
         .key("settings-header")
         .w_full()
@@ -496,6 +513,7 @@ pub(super) fn screen(state: &State, palette: &Palette, client_width: f32) -> El 
         .h_full()
         .fill(palette.bg)
         .child(header)
+        .children(update_banner(state, palette))
         .child(
             row()
                 .grow(1.0)
@@ -603,63 +621,225 @@ fn sidebar(layout: SettingsLayout<'_>, current: SettingsPage, width: f32, compac
         )
 }
 
-fn info(palette: &Palette, compact: bool) -> El {
-    const AUTHOR_URL: &str = "https://github.com/markosole/ReClip";
-    const LOGO_SIZE: u32 = 256;
+fn info(ui: SettingsLayout, state: &State) -> El {
+    const LOGO_SIZE: u32 = 128;
     static LOGO: LazyLock<rune::Pixels> = LazyLock::new(|| {
-        let rgba = rune::image::svg_rgba_cover(include_bytes!("../assets/reclip.svg"), LOGO_SIZE)
-            .expect("embedded ReClip logo must be a valid SVG");
+        let rgba = rune::image::svg_rgba_cover(include_bytes!("../assets/reflect.svg"), LOGO_SIZE)
+            .expect("embedded Reflect logo must be a valid SVG");
         let pixels = rune::Pixels::new();
         pixels.set(LOGO_SIZE, LOGO_SIZE, rgba);
         pixels
     });
 
-    let logo_size = if compact { 52.0 } else { 76.0 };
-    col()
-        .key("settings-info-content")
+    let palette = ui.palette;
+    let version = text(format!("ReClip {}", state.installed_version))
+        .key("settings-info-version")
+        .font(palette.title())
+        .wrap();
+    let mut content = col().key("settings-info-content").gap(12.0).child(
+        text("Help & updates")
+            .role("heading")
+            .font(scaled_text(TextStyle::new(18.0, 650.0), palette.text_scale))
+            .wrap(),
+    );
+    if let Some(status) = &state.update_status {
+        content = content.child(update_settings(ui, state, status, version));
+    } else {
+        content = content.child(version);
+    }
+
+    let author = row()
         .center_y()
-        .gap(if compact { 6.0 } else { 10.0 })
+        .gap(12.0)
+        .child(el().size(40.0, 40.0).pixels(&LOGO).a11y_hidden())
         .child(
-            el().key("settings-info-logo")
-                .size(logo_size, logo_size)
-                .min_h(logo_size)
-                .pixels(&LOGO)
-                .a11y_hidden(),
-        )
+            col()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text("Built by").font(palette.label()).color(palette.muted))
+                .child(text("Reflect DEV").font(palette.title()).wrap()),
+        );
+    content
+        .child(text("Resources").role("heading").font(palette.title()))
         .child(
-            text("ReClip")
-                .key("settings-info-name")
-                .role("heading")
-                .font(scaled_text(TextStyle::new(30.0, 700.0), palette.text_scale))
-                .color(palette.text),
-        )
-        .child(
-            text(concat!("Version ", env!("CARGO_PKG_VERSION")))
-                .key("settings-info-version")
-                .font(palette.label())
-                .color(palette.muted),
+            row()
+                .gap(8.0)
+                .flex_wrap()
+                .child(
+                    ui.labeled_control("settings-info-guides", "User guides")
+                        .href("https://reclip.reflect.ba/guides"),
+                )
+                .child(
+                    ui.labeled_control("settings-info-github", "GitHub")
+                        .href("https://github.com/markosole/ReClip"),
+                ),
         )
         .child(
             row()
-                .key("settings-info-author")
-                .href(AUTHOR_URL)
-                .label("Reflect DEV")
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .min_h(32.0)
-                .padding(4.0)
-                .px(8.0)
-                .radius(6.0)
-                .center()
-                .hover(palette.surface_hover)
-                .focus_ring(2.0, 1.0, palette.accent)
+                .w_full()
+                .center_y()
+                .gap(12.0)
+                .flex_wrap()
+                .padding(12.0)
+                .radius(9.0)
+                .fill(palette.surface)
+                .border(1.0, palette.border)
+                .child(author.grow(1.0))
                 .child(
-                    text("Reflect DEV")
-                        .font(palette.label())
-                        .color(palette.accent)
-                        .a11y_hidden(),
+                    ui.labeled_control("settings-info-author", "reflect.ba")
+                        .href("https://reflect.ba/"),
                 ),
         )
+}
+
+fn update_settings(ui: SettingsLayout, state: &State, status: &UpdateStatus, version: El) -> El {
+    const STARTUP: &str = "Check for updates at startup";
+    const DESCRIPTION: &str = "Checks read version information from reclip.reflect.ba. \
+        Downloads open in your browser. You choose when to install.";
+    let palette = ui.palette;
+    let checking = *status == UpdateStatus::Checking;
+    let mut controls = row().gap(8.0).flex_wrap().child(
+        ui.control("settings-check-updates", "Check now")
+            .fill(palette.accent)
+            .hover(palette.accent_hover)
+            .press(palette.accent)
+            .disabled(checking)
+            .focusable(!checking)
+            .child(
+                text("Check now")
+                    .font(palette.label())
+                    .color(palette.text_on_accent())
+                    .a11y_hidden(),
+            )
+            .on_press(|state: &mut State| {
+                if state.update_status == Some(UpdateStatus::Checking) {
+                    return;
+                }
+                state.set_update_status(UpdateStatus::Checking);
+                state.send_intent(UiIntent::Settings(SettingsIntent::CheckForUpdates {
+                    manual: true,
+                }));
+            }),
+    );
+    let message = match status {
+        UpdateStatus::Idle => "Check for a newer version of ReClip.".to_owned(),
+        UpdateStatus::Checking => "Checking for updates…".to_owned(),
+        UpdateStatus::Current => "You are up to date.".to_owned(),
+        UpdateStatus::Available {
+            version,
+            show_banner,
+        } => {
+            controls = controls.child(update_download(palette, "settings-download-update"));
+            if *show_banner {
+                controls = controls.child(dismiss_update(palette));
+            }
+            format!("ReClip {version} is available.")
+        }
+        UpdateStatus::Unavailable => "Unable to check for updates. Try again later.".to_owned(),
+    };
+    let enabled = state.settings_preferences.check_updates_on_startup;
+    col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            col()
+                .w_full()
+                .gap(10.0)
+                .padding(16.0)
+                .radius(9.0)
+                .fill(palette.surface)
+                .border(1.0, palette.border)
+                .child(version)
+                .child(
+                    text(message)
+                        .role("status")
+                        .font(palette.label())
+                        .color(palette.muted)
+                        .wrap(),
+                )
+                .child(controls),
+        )
+        .child(
+            ui.control("settings-update-startup", STARTUP)
+                .role("checkbox")
+                .checked(enabled)
+                .w_full()
+                .min_h(52.0)
+                .padding(12.0)
+                .px(16.0)
+                .gap(12.0)
+                .radius(9.0)
+                .child(
+                    text(STARTUP)
+                        .font(palette.body())
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap()
+                        .a11y_hidden(),
+                )
+                .child(ui.switch_track(enabled).a11y_hidden())
+                .on_press(move |state: &mut State| {
+                    state.change_app_setting(PreferenceChange::SetCheckUpdatesOnStartup(!enabled));
+                }),
+        )
+        .child(
+            text(DESCRIPTION)
+                .font(palette.label())
+                .color(palette.muted)
+                .wrap(),
+        )
+}
+
+pub(super) fn update_banner(state: &State, palette: &Palette) -> Option<El> {
+    // Info already shows the download inline. A banner would shift the page during a check.
+    if state.settings_open && state.settings_page == SettingsPage::Info {
+        return None;
+    }
+    let Some(UpdateStatus::Available {
+        version,
+        show_banner: true,
+    }) = &state.update_status
+    else {
+        return None;
+    };
+    Some(
+        row()
+            .key("update-banner")
+            .w_full()
+            .px(12.0)
+            .py(6.0)
+            .gap(6.0)
+            .center_y()
+            .fill(palette.accent_soft)
+            .child(
+                text(format!("ReClip {version} is available"))
+                    .role("status")
+                    .font(palette.label())
+                    .color(palette.text)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            )
+            .child(update_download(palette, "update-banner-download"))
+            .child(dismiss_update(palette)),
+    )
+}
+
+fn dismiss_update(palette: &Palette) -> El {
+    action_button(palette, "update-banner-dismiss", "Dismiss").on_press(|state: &mut State| {
+        if let Some(UpdateStatus::Available { show_banner, .. }) = &mut state.update_status {
+            *show_banner = false;
+        }
+        state.send_intent(UiIntent::Settings(SettingsIntent::DismissUpdate));
+    })
+}
+
+fn update_download(palette: &Palette, key: &'static str) -> El {
+    action_button(palette, key, "Download").on_press(|state: &mut State| {
+        state.send_intent(UiIntent::Settings(SettingsIntent::OpenUpdateDownload {
+            document_id: state.document_id,
+        }));
+    })
 }
 
 pub(super) fn key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {

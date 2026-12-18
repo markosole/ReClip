@@ -61,6 +61,9 @@ namespace RuneShot.Verification
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr window, StringBuilder text, int capacity);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, string text);
+        [DllImport("user32.dll")] private static extern int GetMenuItemCount(IntPtr menu);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetMenuString(IntPtr menu, uint item, StringBuilder label, int capacity, uint flags);
+        [DllImport("user32.dll")] private static extern bool GetMenuItemRect(IntPtr window, IntPtr menu, uint item, out Rect bounds);
         [DllImport("user32.dll")] private static extern bool EnumWindows(WindowVisitor visitor, IntPtr context);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
         [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -140,13 +143,35 @@ namespace RuneShot.Verification
             return IntPtr.Zero;
         }
 
-        public static bool ActivateTray(int pid)
+        public static bool ActivateTray(int pid, bool contextMenu = false)
         {
             IntPtr tray = OwnedTray(pid);
             if (tray == IntPtr.Zero) return false;
-            if (!PostMessage(tray, 0x8001, new UIntPtr(1), new IntPtr(0x0202)))
+            if (!PostMessage(tray, 0x8001, new UIntPtr(1), new IntPtr(contextMenu ? 0x0205 : 0x0202)))
                 throw new Win32Exception();
             return true;
+        }
+
+        // The native tray popup can appear as an empty pane in UI Automation.
+        public static bool ClickTrayItem(int pid, string label)
+        {
+            const uint MN_GETHMENU = 0x01E1, MF_BYPOSITION = 0x0400;
+            foreach (IntPtr window in Windows(pid))
+            {
+                var name = new StringBuilder(128);
+                GetClassName(window, name, name.Capacity);
+                if (name.ToString() != "#32768") continue;
+                IntPtr menu = SendMessage(window, MN_GETHMENU, IntPtr.Zero, null);
+                int count = GetMenuItemCount(menu);
+                for (uint i = 0; i < count; i++)
+                {
+                    GetMenuString(menu, i, name, name.Capacity, MF_BYPOSITION);
+                    if (name.ToString() != label || !GetMenuItemRect(IntPtr.Zero, menu, i, out Rect bounds)) continue;
+                    Click(pid, new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2));
+                    return true;
+                }
+            }
+            return false;
         }
 
         public static void CloseTray(int pid)

@@ -16,6 +16,14 @@ function Test-LauncherSettings {
     if (@(Get-AppWindows $app).Count) {
         throw 'The verification app opened a window before tray activation.'
     }
+    # Open Settings before the launcher has ever had a native window.
+    $null = Wait-ForValue 'the ReClip tray menu' { [RuneShot.Verification.Native]::ActivateTray($app.Id, $true) }
+    $null = Wait-ForValue 'Settings in the tray menu' { [RuneShot.Verification.Native]::ClickTrayItem($app.Id, 'Settings…') }
+    $null = Wait-Control $app 'Back' $button
+    $first = [IntPtr](Get-AppWindows $app | Select-Object -First 1).Current.NativeWindowHandle
+    $traySize = Wait-LauncherSize $first 800 560
+    Press-Control $app 'Back' $button
+    $null = Wait-LauncherSize $first 400 300
     $null = Wait-ForValue 'the ReClip tray callback' { [RuneShot.Verification.Native]::ActivateTray($app.Id) }
     $settings = Wait-Control $app 'Settings' $button
     $window = [IntPtr](Get-AppWindows $app | Select-Object -First 1).Current.NativeWindowHandle
@@ -119,6 +127,7 @@ function Test-LauncherSettings {
     if ($reopened -eq $window) { throw 'The test did not exercise recreation of the native launcher.' }
 
     [pscustomobject]@{
+        traySettingsClientPixels = @($traySize.Width, $traySize.Height)
         compactClientPixels = @($compact.Width, $compact.Height)
         expandedClientPixels = @($expanded.Width, $expanded.Height)
         testedMonitorDpi = @($monitorDpis)
